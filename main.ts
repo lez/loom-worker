@@ -1,0 +1,520 @@
+#!/usr/bin/env -S deno run --allow-all
+
+import { NostrService } from "./src/nostr/service.ts";
+import { CashuService } from "./src/cashu/service.ts";
+import { BlossomService } from "./src/blossom/service.ts";
+import { ExecutionService } from "./src/execution/service.ts";
+import { WhitelistService } from "./src/whitelist/service.ts";
+import { databaseService } from "./src/database/service.ts";
+import { firstValueFrom } from "rxjs";
+
+import {
+  WORKER_NAME,
+  WORKER_DESCRIPTION,
+  WORKER_ARCHITECTURE,
+  MAX_CONCURRENT_JOBS,
+  MIN_DURATION,
+  MAX_DURATION,
+  PRICE,
+  METRIC,
+  CASHU_MINT_URL,
+  NOSTR_RELAYS,
+  ADVERTISED_SOFTWARE,
+  DEFAULT_SHELL,
+  GEOHASH,
+  WHITELIST_ENABLED,
+  WHITELIST_EVENT_ID
+} from "./src/config/env.ts";
+import {
+  ADVERTISEMENT_INTERVAL_MS,
+  STATUS_QUEUED,
+  STATUS_RUNNING,
+  STATUS_COMPLETED,
+  STATUS_FAILED
+} from "./src/config/constants.ts";
+import type { Job, JobRequest } from "./src/types/job.ts";
+
+console.log(`
+╔═══════════════════════════════════════╗
+║         Loom Worker v0.1.0            ║
+║     Generic Compute Marketplace       ║
+╚═══════════════════════════════════════╝
+`);
+
+// Initialize services
+await databaseService.initialize();
+const nostrService = new NostrService();
+const cashuService = new CashuService();
+await cashuService.initialize();
+const blossomService = new BlossomService(nostrService.signer);
+const executionService = new ExecutionService();
+
+// Initialize whitelist service
+const whitelistService = new WhitelistService(
+  WHITELIST_ENABLED,
+  WHITELIST_EVENT_ID,
+  nostrService.eventStore
+);
+
+// Subscribe to whitelist updates if enabled and wait for initial load
+if (WHITELIST_ENABLED) {
+  console.log('⏳ Loading whitelist...');
+  const whitelist$ = nostrService.subscribeToWhitelist(WHITELIST_EVENT_ID);
+  
+  try {
+    // Wait for the first whitelist event using firstValueFrom (like receipt-cash pattern)
+    const firstEvent = await firstValueFrom(whitelist$);
+    
+    // Subscribe to ongoing updates
+    whitelistService.subscribeToWhitelist(whitelist$);
+    
+    console.log(`✅ Whitelist loaded: ${whitelistService.getWhitelistSize()} pubkeys`);
+    if (whitelistService.getWhitelistSize() > 0) {
+      console.log(`   Whitelisted pubkeys: ${whitelistService.getWhitelistedPubkeys().map(p => p.substring(0, 16) + '...').join(', ')}`);
+    }
+  } catch (error) {
+    console.error('❌ Failed to load whitelist:', error);
+    console.warn('⚠️  Continuing without whitelist...');
+  }
+} else {
+  console.log('⚠️  Whitelist is DISABLED - all pubkeys will be accepted');
+}
+
+// Job queue
+const jobQueue: Job[] = [];
+let currentQueueDepth = 0;
+
+/**
+ * Parse advertised software from config
+ */
+function parseAdvertisedSoftware() {
+  return ADVERTISED_SOFTWARE.map(entry => {
+    const [name, version, path] = entry.split(':');
+    return { name, version, path };
+  });
+}
+
+/**
+ * Parse job request event (Loom subprocess format)
+ */
+function parseJobRequest(event: any): JobRequest | null {
+  try {
+    // Get required tags
+    const workerPubkey = event.tags.find((t: string[]) => t[0] === 'p')?.[1];
+    const paymentToken = event.tags.find((t: string[]) => t[0] === 'payment')?.[1];
+    const cmd = event.tags.find((t: string[]) => t[0] === 'cmd')?.[1];
+    
+    // Get args from args tag (all values after the tag name)
+    const argsTag = event.tags.find((t: string[]) => t[0] === 'args');
+    const args = argsTag ? argsTag.slice(1) : [];
+    
+    // Get ENV variables from tags
+    const env = event.tags
+      .filter((t: string[]) => t[0] === 'env')
+      .reduce((acc: Record<string, string>, t: string[]) => {
+        acc[t[1]] = t[2];
+        return acc;
+      }, {});
+
+    // Stdin data is in content (can be empty string)
+    const stdin = event.content || '';
+
+    if (!workerPubkey || !paymentToken || !cmd) {
+      console.error('Invalid job request: missing required fields (p, payment, cmd)');
+      return null;
+    }
+
+    return {
+      id: event.id,
+      pubkey: event.pubkey,
+      workerPubkey,
+      cmd,
+      args,
+      stdin,
+      env,
+      paymentToken,
+      timestamp: event.created_at
+    };
+  } catch (error) {
+    console.error('Failed to parse job request:', error);
+    return null;
+  }
+}
+
+/**
+ * Calculate maximum execution time from payment
+ */
+function calculateMaxExecutionTime(paidAmountMsats: number): number {
+  // maxTime = paidAmount / pricePerSecond
+  // Convert price from sats to msats
+  const pricePerSecondMsats = PRICE * 1000;
+  return Math.floor(paidAmountMsats / pricePerSecondMsats);
+}
+
+/**
+ * Process a job request
+ */
+async function processJobRequest(request: JobRequest): Promise<void> {
+  console.log(`\n📋 New job request: ${request.id.substring(0, 8)}...`);
+  console.log(`   From: ${request.pubkey.substring(0, 16)}...`);
+  console.log(`   Command: ${request.cmd} ${request.args.join(' ')}`);
+  console.log(`   Stdin length: ${request.stdin.length} chars`);
+  console.log(`   ENV vars: ${Object.keys(request.env).length}`);
+
+  // Check whitelist
+  if (whitelistService.isEnabled()) {
+    const isWhitelisted = whitelistService.isWhitelisted(request.pubkey);
+    
+    if (!isWhitelisted) {
+      console.log(`   ❌ Pubkey not whitelisted: ${request.pubkey.substring(0, 16)}...`);
+      
+      await nostrService.publishJobStatus(
+        request.id,
+        STATUS_FAILED,
+        'Pubkey not whitelisted for this worker'
+      );
+      
+      await nostrService.publishJobResult(
+        request.id,
+        request.pubkey,
+        false,
+        1,
+        0,
+        '',
+        '',
+        undefined,
+        'Pubkey not whitelisted for this worker'
+      );
+      return;
+    }
+    
+    console.log(`   ✅ Pubkey whitelisted`);
+  }
+
+  // Validate and redeem payment
+  let paidAmountSats: number;
+  try {
+    paidAmountSats = await cashuService.redeemToken(request.paymentToken);
+    const paidAmountMsats = paidAmountSats * 1000;
+    console.log(`   💰 Payment received: ${paidAmountSats} sats`);
+    
+    // Calculate max execution time
+    const maxExecutionTime = calculateMaxExecutionTime(paidAmountMsats);
+    console.log(`   ⏱️  Max execution time: ${maxExecutionTime}s`);
+    
+    if (maxExecutionTime < MIN_DURATION) {
+      console.log(`   ❌ Insufficient payment for minimum duration`);
+      
+      await nostrService.publishJobStatus(
+        request.id,
+        STATUS_FAILED,
+        `Insufficient payment: need at least ${MIN_DURATION}s, got ${maxExecutionTime}s`
+      );
+      
+      await nostrService.publishJobResult(
+        request.id,
+        request.pubkey,
+        false,
+        1,
+        0,
+        '',
+        '',
+        undefined,
+        `Insufficient payment for minimum duration`
+      );
+      return;
+    }
+    
+    console.log(`   ✅ Payment validated`);
+  } catch (error) {
+    console.error(`   ❌ Payment validation failed:`, error);
+    
+    await nostrService.publishJobStatus(
+      request.id,
+      STATUS_FAILED,
+      `Payment validation failed: ${error}`
+    );
+    
+    await nostrService.publishJobResult(
+      request.id,
+      request.pubkey,
+      false,
+      1,
+      0,
+      '',
+      '',
+      undefined,
+      `Payment validation failed: ${error}`
+    );
+    return;
+  }
+
+  // Check queue capacity
+  if (currentQueueDepth >= MAX_CONCURRENT_JOBS) {
+    console.log(`   ⚠️  Queue full, rejecting job`);
+    
+    await nostrService.publishJobStatus(
+      request.id,
+      STATUS_FAILED,
+      'Worker queue is full'
+    );
+    
+    await nostrService.publishJobResult(
+      request.id,
+      request.pubkey,
+      false,
+      1,
+      0,
+      '',
+      '',
+      undefined,
+      'Worker queue is full'
+    );
+    return;
+  }
+
+  // Create job
+  const job: Job = {
+    id: request.id,
+    request,
+    status: STATUS_QUEUED,
+    paidAmountMsats: paidAmountSats * 1000
+  };
+
+  // Add to queue
+  jobQueue.push(job);
+  currentQueueDepth++;
+
+  console.log(`   ✅ Job queued (${currentQueueDepth}/${MAX_CONCURRENT_JOBS})`);
+
+  // Publish queued status
+  await nostrService.publishJobStatus(
+    job.id,
+    STATUS_QUEUED,
+    'Job queued for execution'
+  );
+
+  // Process job
+  await executeJob(job);
+}
+
+/**
+ * Execute a job
+ */
+async function executeJob(job: Job): Promise<void> {
+  try {
+    console.log(`\n🚀 Executing job: ${job.id.substring(0, 8)}...`);
+    
+    // Update status to running
+    job.status = STATUS_RUNNING;
+    job.startTime = Date.now();
+    await nostrService.publishJobStatus(
+      job.id,
+      STATUS_RUNNING,
+      'Executing command...'
+    );
+
+    // Calculate max execution time from payment
+    const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmountMsats || 0);
+
+    // Execute with generic backend (subprocess pattern)
+    const result = await executionService.execute(
+      job.request.cmd,
+      job.request.args,
+      job.request.stdin,
+      job.request.env,
+      maxExecutionSeconds
+    );
+
+    // Job completed
+    job.endTime = Date.now();
+    job.duration = result.duration;
+    job.exitCode = result.exitCode;
+    job.status = result.exitCode === 0 ? STATUS_COMPLETED : STATUS_FAILED;
+
+    console.log(`   ${job.exitCode === 0 ? '✅' : '❌'} Job ${job.status} in ${job.duration}s (exit code: ${job.exitCode})`);
+
+    // Calculate actual cost in msats (charge at least MIN_DURATION)
+    const billableDuration = Math.max(job.duration, MIN_DURATION);
+    const actualCostMsats = PRICE * 1000 * billableDuration;
+    console.log(`   💰 Actual cost: ${actualCostMsats} msats (${Math.ceil(actualCostMsats / 1000)} sats) for ${billableDuration}s (min: ${MIN_DURATION}s)`);
+
+    // Calculate change
+    const paidAmountMsats = job.paidAmountMsats || 0;
+    const changeAmountMsats = paidAmountMsats - actualCostMsats;
+    
+    let changeToken: string | undefined;
+    if (changeAmountMsats > 0) {
+      try {
+        const changeAmountSats = Math.floor(changeAmountMsats / 1000);
+        if (changeAmountSats > 0) {
+          changeToken = await cashuService.createChangeToken(changeAmountSats);
+          console.log(`   💸 Change token created: ${changeAmountSats} sats`);
+        }
+      } catch (error) {
+        console.error(`   ⚠️  Failed to create change token:`, error);
+      }
+    }
+
+    // Upload stdout and stderr (handle empty stderr gracefully)
+    const stdoutUrl = await blossomService.uploadFile(result.stdout, `${job.id}-stdout.log`);
+    let stderrUrl = '';
+    
+    if (result.stderr && result.stderr.trim().length > 0) {
+      try {
+        stderrUrl = await blossomService.uploadFile(result.stderr, `${job.id}-stderr.log`);
+      } catch (error) {
+        console.warn(`   ⚠️  Failed to upload stderr (likely empty):`, error);
+        // Create a placeholder for empty stderr
+        stderrUrl = '';
+      }
+    } else {
+      console.log(`   ℹ️  No stderr output to upload`);
+    }
+    
+    console.log(`   📤 Logs uploaded to Blossom`);
+
+    // Publish result
+    await nostrService.publishJobStatus(
+      job.id,
+      job.status,
+      job.status === STATUS_COMPLETED ? `Job completed in ${job.duration}s` : `Job failed with exit code ${job.exitCode}`
+    );
+
+    await nostrService.publishJobResult(
+      job.id,
+      job.request.pubkey,
+      job.exitCode === 0,
+      job.exitCode,
+      job.duration,
+      stdoutUrl,
+      stderrUrl,
+      changeToken,
+      job.status === STATUS_FAILED ? `Command failed with exit code ${job.exitCode}` : undefined
+    );
+
+    console.log(`   📤 Result published`);
+
+  } catch (error) {
+    console.error(`   ❌ Job failed:`, error);
+    
+    job.status = STATUS_FAILED;
+    job.endTime = Date.now();
+    job.duration = job.startTime ? Math.floor((job.endTime - job.startTime) / 1000) : 0;
+    job.errorMessage = error instanceof Error ? error.message : String(error);
+
+    await nostrService.publishJobStatus(
+      job.id,
+      STATUS_FAILED,
+      `Job execution failed: ${job.errorMessage}`
+    );
+
+    await nostrService.publishJobResult(
+      job.id,
+      job.request.pubkey,
+      false,
+      1,
+      job.duration,
+      '',
+      '',
+      undefined,
+      job.errorMessage
+    );
+  } finally {
+    // Remove from queue
+    const index = jobQueue.findIndex(j => j.id === job.id);
+    if (index !== -1) {
+      jobQueue.splice(index, 1);
+    }
+    currentQueueDepth--;
+  }
+}
+
+/**
+ * Publish worker advertisement
+ */
+async function advertise(): Promise<void> {
+  try {
+    const software = parseAdvertisedSoftware();
+    
+    await nostrService.publishAdvertisement(
+      WORKER_NAME,
+      WORKER_DESCRIPTION,
+      WORKER_ARCHITECTURE,
+      MAX_CONCURRENT_JOBS,
+      currentQueueDepth,
+      software,
+      DEFAULT_SHELL,
+      PRICE,
+      METRIC,
+      [CASHU_MINT_URL],
+      MIN_DURATION,
+      MAX_DURATION,
+      GEOHASH || undefined
+    );
+    console.log(`📢 Advertisement published (queue: ${currentQueueDepth}/${MAX_CONCURRENT_JOBS})`);
+    console.log(`   Software: ${software.map(s => `${s.name}@${s.version}`).join(', ')}`);
+  } catch (error) {
+    console.error('Failed to publish advertisement:', error);
+  }
+}
+
+/**
+ * Main function
+ */
+async function main() {
+  try {
+    console.log(`🔌 Initializing subscriptions on ${NOSTR_RELAYS.length} relays...`);
+
+    // Subscribe to job requests
+    const jobRequests$ = nostrService.subscribeToJobRequests();
+    jobRequests$.subscribe(async (event) => {
+      const request = parseJobRequest(event);
+      if (request) {
+        await processJobRequest(request);
+      }
+    });
+
+    // Subscribe to cancellations
+    const cancellations$ = nostrService.subscribeToJobCancellations();
+    cancellations$.subscribe((events) => {
+      for (const event of events) {
+        console.log(`🚫 Cancellation request: ${event.id}`);
+        // TODO: Implement job cancellation
+      }
+    });
+
+    // Publish initial advertisement
+    await advertise();
+
+    // Set up periodic advertisement
+    setInterval(advertise, ADVERTISEMENT_INTERVAL_MS);
+
+    console.log(`\n✅ Loom worker is running`);
+    console.log(`   Pubkey: ${nostrService.getPublicKey()}`);
+    console.log(`   npub: ${nostrService.getNpub()}`);
+    console.log(`   Relays: ${NOSTR_RELAYS.join(', ')}`);
+    console.log(`   Max Jobs: ${MAX_CONCURRENT_JOBS}`);
+    console.log(`   Whitelist: ${WHITELIST_ENABLED ? 'ENABLED' : 'DISABLED'}`);
+    console.log(`\n👂 Listening for job requests...\n`);
+
+    // Keep process alive
+    await new Promise(() => {});
+
+  } catch (error) {
+    console.error('Fatal error:', error);
+    Deno.exit(1);
+  }
+}
+
+// Handle shutdown gracefully
+Deno.addSignalListener("SIGINT", () => {
+  console.log('\n\n🛑 Shutting down...');
+  cashuService.close();
+  Deno.exit(0);
+});
+
+// Run
+if (import.meta.main) {
+  main();
+}

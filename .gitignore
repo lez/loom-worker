@@ -4,3 +4,6 @@
 **/.vscode
 
 .env
+
+data/
+node_modules/

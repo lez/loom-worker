@@ -1,0 +1,34 @@
+{
+  "name": "loom-worker",
+  "version": "0.1.0",
+  "exports": "./main.ts",
+  "nodeModulesDir": "auto",
+  "tasks": {
+    "dev": "deno run --allow-all --watch main.ts",
+    "start": "deno run --allow-all main.ts",
+    "test": "deno test --allow-all"
+  },
+  "imports": {
+    "@std/": "jsr:@std/",
+    "@std/fs": "jsr:@std/fs@^1.0.0",
+    "@std/path": "jsr:@std/path@^1.0.0",
+    "@db/sqlite": "jsr:@db/sqlite@^0.11.0",
+    "applesauce-core": "npm:applesauce-core@^4.4.2",
+    "applesauce-relay": "npm:applesauce-relay@^4.4.2",
+    "applesauce-loaders": "npm:applesauce-loaders@^4.1.0",
+    "applesauce-signers": "npm:applesauce-signers@^4.1.0",
+    "applesauce-factory": "npm:applesauce-factory@^4.1.0",
+    "@cashu/cashu-ts": "npm:@cashu/cashu-ts@^3.0.2",
+    "coco-cashu-core": "npm:coco-cashu-core@rc",
+    "coco-cashu-sqlite3": "npm:coco-cashu-sqlite3@rc",
+    "@scure/bip39": "npm:@scure/bip39@^1.2.1",
+    "sqlite3": "npm:sqlite3@^5.1.7",
+    "blossom-client-sdk": "npm:blossom-client-sdk@4.1.0",
+    "rxjs": "npm:rxjs@^7.8.1",
+    "nostr-tools": "npm:nostr-tools@^2.7.0"
+  },
+  "compilerOptions": {
+    "lib": ["deno.window", "dom"],
+    "strict": true
+  }
+}

@@ -1,0 +1,153 @@
+import { Manager, initializeCoco, ConsoleLogger, getEncodedToken } from "coco-cashu-core";
+import { SqliteRepositories } from "coco-cashu-sqlite3";
+import sqlite3 from "sqlite3";
+import * as bip39 from "@scure/bip39";
+import { wordlist } from "@scure/bip39/wordlists/english";
+import { CASHU_MINT_URL } from "../config/env.ts";
+import { databaseService } from "../database/service.ts";
+
+const { Database } = sqlite3;
+
+export class CashuService {
+  private manager!: Manager;
+  private cocoDb: any = null;
+
+  /**
+   * Initialize the Cashu wallet with coco
+   */
+  async initialize(): Promise<void> {
+    // Get or create mnemonic from our database
+    const mnemonic = await this.getOrCreateMnemonic();
+    const seedGetter = async () => bip39.mnemonicToSeedSync(mnemonic);
+
+    // Create a separate SQLite database for coco (using Node.js sqlite3)
+    this.cocoDb = new Database('./data/coco-wallet.db');
+
+    // Initialize repositories
+    const repo = new SqliteRepositories({ database: this.cocoDb });
+    await repo.init();
+
+    // Initialize coco manager
+    this.manager = await initializeCoco({
+      repo,
+      seedGetter,
+      logger: new ConsoleLogger("coco", { level: "info" as any }),
+      // Disable watchers and processors since we'll manage tokens manually
+      watchers: {
+        mintQuoteWatcher: { disabled: true },
+        proofStateWatcher: { disabled: true },
+      },
+      processors: {
+        mintQuoteProcessor: { disabled: true },
+      },
+    });
+
+    // Add mint if not already added
+    try {
+      await this.manager.mint.addMint(CASHU_MINT_URL, { trusted: true });
+    } catch (error) {
+      // Mint might already be added, that's okay
+      console.log(`   ℹ️  Mint already added or error: ${error}`);
+    }
+
+    console.log(`✅ Cashu service initialized (coco)`);
+    console.log(`   Mint: ${CASHU_MINT_URL}`);
+  }
+
+  /**
+   * Get or create mnemonic seed from Deno SQLite database
+   */
+  private async getOrCreateMnemonic(): Promise<string> {
+    const existing = databaseService.getConfig('mnemonic');
+    
+    if (existing) {
+      return existing;
+    }
+
+    // Generate new mnemonic
+    const newMnemonic = bip39.generateMnemonic(wordlist);
+    databaseService.setConfig('mnemonic', newMnemonic);
+    console.log('   🔑 Generated new wallet mnemonic');
+    
+    return newMnemonic;
+  }
+
+  /**
+   * Validate and redeem a payment token
+   * Returns the amount received in sats
+   */
+  async redeemToken(token: string): Promise<number> {
+    try {
+      console.log(`💰 Redeeming payment token...`);
+      
+      // Get balance before receiving
+      const balanceBefore = await this.getBalance();
+      
+      // Receive the token using coco
+      await this.manager.wallet.receive(token);
+      
+      // Get balance after to calculate received amount
+      const balanceAfter = await this.getBalance();
+      const amount = balanceAfter - balanceBefore;
+      
+      console.log(`   ✅ Token received: ${amount} sats`);
+      console.log(`   💼 Current balance: ${balanceAfter} sats`);
+      
+      return amount;
+    } catch (error) {
+      console.error(`   ❌ Failed to redeem token:`, error);
+      throw new Error(`Invalid or already spent payment token: ${error}`);
+    }
+  }
+
+  /**
+   * Create a change token for the specified amount
+   */
+  async createChangeToken(amount: number): Promise<string> {
+    try {
+      console.log(`💸 Creating change token for ${amount} sats...`);
+      
+      // Send creates a token from our balance
+      const tokenData = await this.manager.wallet.send(CASHU_MINT_URL, amount);
+      const token = getEncodedToken(tokenData);
+      
+      console.log(`   ✅ Change token created`);
+      
+      // Get updated balance
+      const balance = await this.getBalance();
+      console.log(`   💼 New balance: ${balance} sats`);
+      
+      return token;
+    } catch (error) {
+      console.error(`   ❌ Failed to create change token:`, error);
+      throw new Error(`Failed to create change token: ${error}`);
+    }
+  }
+
+  /**
+   * Get current balance for the configured mint
+   */
+  async getBalance(): Promise<number> {
+    const balances = await this.manager.wallet.getBalances();
+    return (balances as any)[CASHU_MINT_URL] || 0;
+  }
+
+  /**
+   * Calculate change amount
+   * Returns 0 if payment is exact or insufficient
+   */
+  calculateChange(paidAmount: number, costAmount: number): number {
+    const change = paidAmount - costAmount;
+    return change > 0 ? change : 0;
+  }
+
+  /**
+   * Close the database connection
+   */
+  close(): void {
+    if (this.cocoDb) {
+      this.cocoDb.close();
+      this.cocoDb = null;
+    }
+  }
+}

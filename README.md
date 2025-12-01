@@ -57,7 +57,7 @@ Edit `.env` with your settings:
 NOSTR_PRIVATE_KEY=nsec1...
 NOSTR_RELAYS=wss://relay.damus.io,wss://relay.nostr.band
 
-# Cashu Configuration  
+# Cashu Configuration
 CASHU_MINT_URL=https://mint.example.com
 
 # Blossom Configuration
@@ -85,150 +85,143 @@ deno run --allow-all main.ts
 deno task start
 ```
 
+### Optional: Geohash Location
+
+```bash
+GEOHASH=9q8yyk8yurvw  # San Francisco
+```
+
 ## Architecture
 
 ### Execution Backends
 
-Loom Worker uses a pluggable execution system. The default shell backend executes commands directly, but you can implement custom backends:
+Loom uses pluggable execution backends. The default is shell execution, but operators can implement custom backends:
 
 ```typescript
 import { ExecutionBackend, ExecutionResult } from "./src/execution/interface.ts";
 
-class CustomBackend implements ExecutionBackend {
-  async execute(
-    cmd: string,
-    args: string[],
-    stdin: string,
-    env: Record<string, string>,
-    timeoutSeconds: number
-  ): Promise<ExecutionResult> {
-    // Your custom execution logic
-    return {
-      exitCode: 0,
-      stdout: "output",
-      stderr: "",
-      duration: 10
-    };
+class DockerBackend implements ExecutionBackend {
+  async execute(stdin: string, env: Record<string, string>, maxSeconds: number): Promise<ExecutionResult> {
+    // Your Docker execution logic
   }
   
   async isAvailable(): Promise<boolean> {
-    return true;
+    // Check if Docker is available
   }
   
   getName(): string {
-    return "custom";
+    return "docker";
   }
 }
+
+// Use custom backend
+const executionService = new ExecutionService(new DockerBackend());
 ```
 
-### Job Lifecycle
+### Job Flow
 
-1. **Advertisement**: Worker publishes Kind 10100 event with capabilities
-2. **Job Request**: Client publishes Kind 5100 event with command and payment
-3. **Validation**: Worker validates payment and checks whitelist
-4. **Queueing**: Job added to queue if worker is busy
-5. **Execution**: Command executed with timeout enforcement
-6. **Status Updates**: Kind 30100 events published during execution
-7. **Result Upload**: Stdout/stderr uploaded to Blossom
-8. **Result Publication**: Kind 5101 event with results and change token
+1. **Advertisement**: Worker publishes capabilities (software, pricing, location)
+2. **Job Request**: Customer submits stdin command with ENV variables and payment
+3. **Validation**: Worker checks whitelist and validates payment
+4. **Execution**: Command runs with configured backend
+5. **Result**: Stdout/stderr uploaded to Blossom, change token returned
 
-### Payment Flow
+### Payment Model
 
-1. Client prepays based on desired timeout: `payment = timeout * price_per_second`
-2. Worker validates Cashu token is pubkey-locked and sufficient
-3. After execution, unused payment returned: `change = payment - (duration * price_per_second)`
-4. Change token is pubkey-locked to client
+- **Prepayment**: Customer pays upfront based on estimated execution time
+- **Time-based**: `cost = price_per_second * execution_time`
+- **Change**: Unused payment returned as Cashu token
+- **No Timeout**: Payment determines max execution time, no artificial limits
 
-## Configuration Options
+## Event Kinds
 
-### Worker Settings
+- **10100**: Worker Advertisement (Replaceable)
+- **5100**: Job Request (Regular)
+- **30100**: Job Status Update (Parameterized Replaceable)
+- **5101**: Job Result (Regular)
+- **5102**: Job Cancellation Request (Regular)
 
-- `MAX_CONCURRENT_JOBS`: Maximum simultaneous job executions
-- `MIN_JOB_DURATION`: Minimum billable seconds
-- `MAX_JOB_DURATION`: Maximum allowed execution time
-- `PRICE_PER_SECOND`: Rate in specified unit
-- `PRICE_UNIT`: Currency unit (sat, msat, etc.)
+## Security
 
-### Security
+### Whitelist
 
-- `WHITELIST`: NIP-51 list naddr for access control
-- Execution isolation via backend implementation
-- Resource limits enforced by backend
-- Payment validation before execution
+- **Enabled by default** for security
+- Uses NIP-51 lists for easy management
+- Real-time updates via Nostr subscription
+- Only whitelisted pubkeys can submit jobs
 
-## Development
+### Payment Validation
 
-```bash
-# Run tests
-deno test --allow-all
+- Cashu tokens validated before execution
+- Insufficient payments rejected immediately
+- Change calculated and returned automatically
 
-# Format code
-deno fmt
+### Resource Limits
 
-# Lint code
-deno lint
+- Maximum concurrent jobs configurable
+- Minimum/maximum duration limits
+- Queue depth monitoring
 
-# Type check
-deno check main.ts
-```
+## Monitoring
 
-## Protocol
-
-Loom Worker implements the [Loom Protocol Specification](https://github.com/loomprotocol/loom-protocol).
-
-### Event Kinds
-
-- **10100**: Worker Advertisement (published on startup)
-- **5100**: Job Request (subscribed)
-- **30100**: Job Status Update (published during execution)
-- **5101**: Job Result (published on completion)
-- **5102**: Job Cancellation (subscribed)
+Worker logs include:
+- Job requests and validations
+- Execution progress and results
+- Payment processing
+- Whitelist updates
+- Advertisement publishing
 
 ## Troubleshooting
 
-### Worker not receiving jobs
+### Worker Won't Start
 
-- Check NOSTR_RELAYS are accessible
-- Verify NOSTR_PRIVATE_KEY is valid nsec format
-- Ensure worker advertisement is being published
+- Check `NOSTR_PRIVATE_KEY` format (must be nsec...)
+- Verify `CASHU_MINT_URL` is accessible
+- If whitelist enabled, ensure `WHITELIST_EVENT_ID` is provided
 
-### Payment validation failing
+### Jobs Being Rejected
 
-- Verify CASHU_MINT_URL matches client's mint
-- Check token is pubkey-locked to worker
-- Ensure payment amount covers minimum duration
+- Check whitelist configuration
+- Verify customer pubkey is in whitelist
+- Check payment amount meets minimum duration
 
-### Jobs timing out
+### Execution Failures
 
-- Increase MAX_JOB_DURATION if needed
-- Check execution backend is working
-- Monitor system resources
+- Verify advertised software is actually installed
+- Check software paths in `ADVERTISED_SOFTWARE`
+- Ensure default shell is available
 
-## Contributing
+## Development
 
-Contributions welcome! Please:
+### Project Structure
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Submit a pull request
+```
+loom-worker/
+├── main.ts                 # Main worker entry point
+├── src/
+│   ├── config/            # Configuration
+│   ├── types/             # TypeScript types
+│   ├── execution/         # Execution backends
+│   ├── nostr/             # Nostr service
+│   ├── cashu/             # Cashu wallet
+│   ├── blossom/           # File storage
+│   └── whitelist/         # Access control
+└── deno.json              # Deno configuration
+```
+
+### Adding Custom Backends
+
+1. Implement `ExecutionBackend` interface
+2. Create backend class in `src/execution/`
+3. Update `main.ts` to use custom backend
+4. Test with various commands
 
 ## License
 
-GPLv3 License - see [LICENSE](./LICENSE) for details
+MIT
 
-## Resources
+## Support
 
-- [Loom Protocol](https://github.com/loomprotocol/loom-protocol)
-- [Loom Site](https://github.com/loomprotocol/loom-site)
-- [Nostr Protocol](https://github.com/nostr-protocol/nips)
-- [Cashu Protocol](https://github.com/cashubtc/nuts)
-- [Blossom Protocol](https://github.com/hzrd149/blossom)
-
----
-
-**Status**: Active Development
-
-**Version**: 0.1.0
-
-**Last Updated**: 2025-12-01
+For issues and questions:
+- GitHub: [nostr-workflow](https://github.com/your-repo/nostr-workflow)
+- Nostr: npub...
