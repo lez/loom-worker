@@ -1,4 +1,4 @@
-![Loom](loom-logo.png)
+![Loom](./loom-logo.png)
 
 # Loom Worker
 
