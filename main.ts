@@ -309,14 +309,11 @@ async function executeJob(job: Job): Promise<void> {
     job.status = STATUS_RUNNING;
     job.startTime = Date.now();
     
-    // Publish running status and wait for it to be sent
-    console.log(`   📤 Publishing running status...`);
     await nostrService.publishJobStatus(
       job.id,
       STATUS_RUNNING,
       'Executing command...'
     );
-    console.log(`   ✅ Running status published`);
 
     // Calculate max execution time from payment
     const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmountMsats || 0);
@@ -388,7 +385,11 @@ async function executeJob(job: Job): Promise<void> {
     
     console.log(`   📤 Logs uploaded to Blossom`);
 
-    // Publish result
+    // Wait 1 second to ensure final status has a newer timestamp than "running" status
+    // This is necessary because relays use created_at for replaceable event replacement
+    await new Promise(resolve => setTimeout(resolve, 1000));
+
+    // Publish final status
     await nostrService.publishJobStatus(
       job.id,
       job.status,
@@ -416,6 +417,9 @@ async function executeJob(job: Job): Promise<void> {
     job.endTime = Date.now();
     job.duration = job.startTime ? Math.floor((job.endTime - job.startTime) / 1000) : 0;
     job.errorMessage = error instanceof Error ? error.message : String(error);
+
+    // Wait 1 second to ensure final status has a newer timestamp than "running" status
+    await new Promise(resolve => setTimeout(resolve, 1000));
 
     await nostrService.publishJobStatus(
       job.id,

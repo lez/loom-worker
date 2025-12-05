@@ -78,17 +78,27 @@ print_info "Checking for Deno on remote machine..."
 if ssh "$REMOTE_HOST" "command -v deno &> /dev/null"; then
     DENO_VERSION=$(ssh "$REMOTE_HOST" "deno --version | head -n1")
     print_info "Deno found: $DENO_VERSION"
+    DENO_CMD="deno"
 else
-    print_warn "Deno not found on remote machine"
-    print_info "Installing Deno..."
-    ssh "$REMOTE_HOST" "curl -fsSL https://deno.land/install.sh | sh"
-    print_info "Adding Deno to PATH for current session..."
-    ssh "$REMOTE_HOST" "echo 'export PATH=\"\$HOME/.deno/bin:\$PATH\"' >> ~/.bashrc"
+    print_warn "Deno not found in PATH, checking ~/.deno/bin..."
+    if ssh "$REMOTE_HOST" "test -f ~/.deno/bin/deno"; then
+        print_info "Deno found in ~/.deno/bin"
+        DENO_VERSION=$(ssh "$REMOTE_HOST" "~/.deno/bin/deno --version | head -n1")
+        print_info "Deno version: $DENO_VERSION"
+        DENO_CMD="~/.deno/bin/deno"
+    else
+        print_warn "Deno not found on remote machine"
+        print_info "Installing Deno..."
+        ssh "$REMOTE_HOST" "curl -fsSL https://deno.land/install.sh | sh"
+        print_info "Adding Deno to PATH for current session..."
+        ssh "$REMOTE_HOST" "echo 'export PATH=\"\$HOME/.deno/bin:\$PATH\"' >> ~/.bashrc"
+        DENO_CMD="~/.deno/bin/deno"
+    fi
 fi
 
 # Install dependencies on remote machine
 print_info "Installing dependencies on remote machine..."
-ssh "$REMOTE_HOST" "cd $REMOTE_PATH && \$HOME/.deno/bin/deno install --entrypoint main.ts"
+ssh "$REMOTE_HOST" "cd $REMOTE_PATH && $DENO_CMD install --entrypoint main.ts"
 print_info "Dependencies installed successfully"
 
 # Get the remote username
