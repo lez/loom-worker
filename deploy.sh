@@ -52,7 +52,7 @@ fi
 
 # Copy source files
 print_info "Copying source files..."
-rsync -avz --exclude='node_modules' --exclude='data' --exclude='build' --exclude='.git' \
+rsync -avz --exclude='node_modules' --exclude='data' --exclude='build' --exclude='.git' --exclude='.env' \
     ./ "$REMOTE_HOST:$REMOTE_PATH/"
 
 print_info "Source files copied successfully"
@@ -115,7 +115,7 @@ After=network.target
 Type=simple
 User=$REMOTE_USER
 WorkingDirectory=$REMOTE_PATH
-Environment="PATH=/home/$REMOTE_USER/.deno/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PATH=/home/$REMOTE_USER/.cargo/bin:/home/$REMOTE_USER/.deno/bin:/usr/local/bin:/usr/bin:/bin"
 ExecStart=/home/$REMOTE_USER/.deno/bin/deno run --allow-all main.ts
 Restart=always
 RestartSec=10
@@ -136,21 +136,50 @@ print_info "Copying systemd service file..."
 scp /tmp/loom-worker.service "$REMOTE_HOST:/tmp/loom-worker.service"
 rm /tmp/loom-worker.service
 
+# Check if service is already installed
+if ssh "$REMOTE_HOST" "test -f /etc/systemd/system/loom-worker.service"; then
+    print_info "Systemd service already exists"
+    read -p "Do you want to update and restart the service? (y/N) " -n 1 -r
+    echo
+    if [[ $REPLY =~ ^[Yy]$ ]]; then
+        print_info "Updating systemd service..."
+        ssh "$REMOTE_HOST" "sudo mv /tmp/loom-worker.service /etc/systemd/system/"
+        ssh "$REMOTE_HOST" "sudo systemctl daemon-reload"
+        ssh "$REMOTE_HOST" "sudo systemctl restart loom-worker"
+        print_info "✅ Service updated and restarted"
+        echo ""
+        print_info "Check logs with:"
+        echo "  sudo journalctl -u loom-worker -f"
+    else
+        print_warn "Service file left in /tmp/loom-worker.service"
+    fi
+else
+    print_warn "Systemd service not installed yet"
+    read -p "Do you want to install and start the service now? (y/N) " -n 1 -r
+    echo
+    if [[ $REPLY =~ ^[Yy]$ ]]; then
+        print_info "Installing systemd service..."
+        ssh "$REMOTE_HOST" "sudo mv /tmp/loom-worker.service /etc/systemd/system/"
+        ssh "$REMOTE_HOST" "sudo systemctl daemon-reload"
+        ssh "$REMOTE_HOST" "sudo systemctl enable loom-worker"
+        ssh "$REMOTE_HOST" "sudo systemctl start loom-worker"
+        print_info "✅ Service installed and started"
+        echo ""
+        print_info "Check logs with:"
+        echo "  sudo journalctl -u loom-worker -f"
+    else
+        print_info "Service file copied to /tmp/loom-worker.service"
+        echo ""
+        print_info "To install manually, run on remote machine:"
+        echo "  sudo mv /tmp/loom-worker.service /etc/systemd/system/"
+        echo "  sudo systemctl daemon-reload"
+        echo "  sudo systemctl enable loom-worker"
+        echo "  sudo systemctl start loom-worker"
+    fi
+fi
+
 echo ""
 print_info "✅ Deployment complete!"
 echo ""
-print_info "Next steps on the remote machine:"
-echo "  1. Create/edit .env file: nano $REMOTE_PATH/.env"
-echo "  2. Install systemd service (optional):"
-echo "     sudo mv /tmp/loom-worker.service /etc/systemd/system/"
-echo "     sudo systemctl daemon-reload"
-echo "     sudo systemctl enable loom-worker"
-echo "     sudo systemctl start loom-worker"
-echo "  3. Or run manually:"
-echo "     cd $REMOTE_PATH && deno run --allow-all main.ts"
-echo ""
-print_info "To check logs (if using systemd):"
-echo "  sudo journalctl -u loom-worker -f"
-echo ""
-print_info "To check Deno installation:"
-echo "  ssh $REMOTE_HOST 'deno --version'"
+print_info "To run manually instead of using systemd:"
+echo "  cd $REMOTE_PATH && deno run --allow-all main.ts"
