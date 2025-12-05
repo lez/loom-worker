@@ -1,12 +1,11 @@
 import { EventStore, mapEventsToStore, mapEventsToTimeline, withImmediateValueOrDefault } from "applesauce-core";
-import { getEncryptedContent, unlockEncryptedContent, setEncryptedContentEncryptionMethod } from "applesauce-core/helpers";
+import { setEncryptedContentEncryptionMethod } from "applesauce-core/helpers";
 import { RelayPool, onlyEvents } from "applesauce-relay";
 import { SimpleSigner } from "applesauce-signers";
 import { EventFactory } from "applesauce-factory";
-import { setEncryptedContent } from "applesauce-factory/operations/content";
 import { getPublicKey, nip19 } from "nostr-tools";
 import { Observable, merge } from "rxjs";
-import { distinct, mergeMap, take, tap } from "rxjs/operators";
+import { distinct, mergeMap, take } from "rxjs/operators";
 import {
   NOSTR_PRIVATE_KEY,
   NOSTR_RELAYS
@@ -91,6 +90,7 @@ export class NostrService {
     
     // Create subscription - only subscribe to new events from relays
     // Don't query the store since it's empty on startup
+    // @ts-ignore - RxJS version conflicts between applesauce packages
     const jobRequests$ = this.relayPool.subscription(NOSTR_RELAYS, filter).pipe(
       onlyEvents(),
       // Add new events to store
@@ -100,7 +100,7 @@ export class NostrService {
     );
 
     console.log(`   ✅ Job request subscription established`);
-    return jobRequests$;
+    return jobRequests$ as Observable<NostrEvent>;
   }
 
   /**
@@ -117,6 +117,7 @@ export class NostrService {
     console.log(`👂 Subscribing to job cancellations...`);
     
     // Only subscribe to new events from relays, don't query empty store
+    // @ts-ignore - RxJS version conflicts between applesauce packages
     const cancellations$ = this.relayPool.subscription(NOSTR_RELAYS, filter).pipe(
       onlyEvents(),
       mapEventsToStore(this.eventStore),
@@ -126,7 +127,7 @@ export class NostrService {
     );
 
     console.log(`   ✅ Cancellation subscription established`);
-    return cancellations$;
+    return cancellations$ as Observable<NostrEvent[]>;
   }
 
   /**
@@ -176,6 +177,7 @@ export class NostrService {
 
     // Create subscription using Applesauce pattern
     // This will emit immediately with any existing events from the store
+    // @ts-ignore - RxJS version conflicts between applesauce packages
     const whitelist$ = merge(
       this.eventStore.filters(filter),
       this.relayPool.subscription(relays ? relays : NOSTR_RELAYS, filter).pipe(onlyEvents())
@@ -190,7 +192,7 @@ export class NostrService {
       take(1)
     );
 
-    return whitelist$;
+    return whitelist$ as Observable<NostrEvent>;
   }
 
   /**

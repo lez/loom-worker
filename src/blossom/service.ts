@@ -1,6 +1,5 @@
 import { BlossomClient, type Signer } from "blossom-client-sdk";
 import { BLOSSOM_SERVERS, BLOSSOM_MAX_RETRIES, BLOSSOM_RETRY_DELAY_MS } from "../config/constants.ts";
-import type { SimpleSigner } from "applesauce-signers";
 import type { EventTemplate, Event } from "nostr-tools";
 
 export class BlossomService {
@@ -8,7 +7,7 @@ export class BlossomService {
   private clients: Map<string, BlossomClient> = new Map();
   private signer: Signer;
 
-  constructor(applesauceSigner: SimpleSigner) {
+  constructor(applesauceSigner: any) {
     this.servers = BLOSSOM_SERVERS;
     
     // Wrap SimpleSigner to match Blossom's Signer interface

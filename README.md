@@ -222,6 +222,4 @@ MIT
 
 ## Support
 
-For issues and questions:
-- GitHub: [nostr-workflow](https://github.com/your-repo/nostr-workflow)
-- Nostr: npub...
+For issues and questions, contact via Nostr using the protocol repository.

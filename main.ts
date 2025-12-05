@@ -308,11 +308,15 @@ async function executeJob(job: Job): Promise<void> {
     // Update status to running
     job.status = STATUS_RUNNING;
     job.startTime = Date.now();
+    
+    // Publish running status and wait for it to be sent
+    console.log(`   📤 Publishing running status...`);
     await nostrService.publishJobStatus(
       job.id,
       STATUS_RUNNING,
       'Executing command...'
     );
+    console.log(`   ✅ Running status published`);
 
     // Calculate max execution time from payment
     const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmountMsats || 0);
@@ -356,16 +360,26 @@ async function executeJob(job: Job): Promise<void> {
       }
     }
 
-    // Upload stdout and stderr (handle empty stderr gracefully)
-    const stdoutUrl = await blossomService.uploadFile(result.stdout, `${job.id}-stdout.log`);
+    // Upload stdout and stderr (handle empty outputs gracefully)
+    let stdoutUrl = '';
     let stderrUrl = '';
+    
+    if (result.stdout && result.stdout.trim().length > 0) {
+      try {
+        stdoutUrl = await blossomService.uploadFile(result.stdout, `${job.id}-stdout.log`);
+      } catch (error) {
+        console.warn(`   ⚠️  Failed to upload stdout:`, error);
+        stdoutUrl = '';
+      }
+    } else {
+      console.log(`   ℹ️  No stdout output to upload`);
+    }
     
     if (result.stderr && result.stderr.trim().length > 0) {
       try {
         stderrUrl = await blossomService.uploadFile(result.stderr, `${job.id}-stderr.log`);
       } catch (error) {
-        console.warn(`   ⚠️  Failed to upload stderr (likely empty):`, error);
-        // Create a placeholder for empty stderr
+        console.warn(`   ⚠️  Failed to upload stderr:`, error);
         stderrUrl = '';
       }
     } else {
