@@ -396,6 +396,18 @@ async function executeJob(job: Job): Promise<void> {
       job.status === STATUS_COMPLETED ? `Job completed in ${job.duration}s` : `Job failed with exit code ${job.exitCode}`
     );
 
+    // Determine error message for failed jobs
+    let errorMessage: string | undefined;
+    if (job.status === STATUS_FAILED) {
+      if (job.exitCode === 124) {
+        // Timeout error - exit code 124 is standard for timeout
+        const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmountMsats || 0);
+        errorMessage = `Job exceeded maximum execution time of ${maxExecutionSeconds}s. Insufficient payment provided - please increase payment amount to allow longer execution.`;
+      } else {
+        errorMessage = `Command failed with exit code ${job.exitCode}`;
+      }
+    }
+    
     await nostrService.publishJobResult(
       job.id,
       job.request.pubkey,
@@ -405,7 +417,7 @@ async function executeJob(job: Job): Promise<void> {
       stdoutUrl,
       stderrUrl,
       changeToken,
-      job.status === STATUS_FAILED ? `Command failed with exit code ${job.exitCode}` : undefined
+      errorMessage
     );
 
     console.log(`   📤 Result published`);
