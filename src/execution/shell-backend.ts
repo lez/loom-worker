@@ -33,6 +33,7 @@ export class ShellExecutionBackend implements ExecutionBackend {
   }
 
   async execute(
+    identifier: string,
     cmd: string,
     args: string[],
     stdin: string,

@@ -10,6 +10,7 @@ export interface ExecutionBackend {
    * Execute a subprocess command with stdin, args, and environment variables
    * Follows the Deno.Command / subprocess pattern for maximum compatibility
    *
+   * @param identifier - Unique job identifier (typically the Nostr event ID)
    * @param cmd - The executable to run (e.g., "python3", "node", "bash")
    * @param args - Array of command arguments in order
    * @param stdin - Data to pipe to the subprocess stdin (can be empty string)
@@ -18,6 +19,7 @@ export interface ExecutionBackend {
    * @returns Execution result with stdout, stderr, exit code, and duration
    */
   execute(
+    identifier: string,
     cmd: string,
     args: string[],
     stdin: string,

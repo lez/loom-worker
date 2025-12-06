@@ -5,6 +5,7 @@ import { ExecutionBackend, ExecutionResult } from "./interface.ts";
  */
 interface ExecuteMessage {
   type: "execute";
+  identifier: string;
   cmd: string;
   args: string[];
   stdin: string;
@@ -73,6 +74,7 @@ export class AdapterExecutionBackend implements ExecutionBackend {
   }
 
   async execute(
+    identifier: string,
     cmd: string,
     args: string[],
     stdin: string,
@@ -86,7 +88,7 @@ export class AdapterExecutionBackend implements ExecutionBackend {
     let duration = 0;
     let timedOut = false;
 
-    try {
+    try{
       // Connect to adapter socket
       const conn = await Deno.connect({
         path: this.socketPath,
@@ -151,6 +153,7 @@ export class AdapterExecutionBackend implements ExecutionBackend {
         // Send execute message
         await send({
           type: "execute",
+          identifier,
           cmd,
           args,
           stdin,

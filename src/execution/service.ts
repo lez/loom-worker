@@ -69,6 +69,7 @@ export class ExecutionService {
    * Follows the subprocess pattern: cmd + args + stdin + env
    */
   async execute(
+    identifier: string,
     cmd: string,
     args: string[],
     stdin: string,
@@ -78,7 +79,7 @@ export class ExecutionService {
     console.log(`   ⚙️  Executing with ${this.backend.getName()}...`);
     console.log(`   📝 Command: ${cmd} ${args.join(' ')}`);
     console.log(`   ⏱️  Max execution time: ${maxExecutionSeconds}s (based on payment)`);
-    return await this.backend.execute(cmd, args, stdin, env, maxExecutionSeconds);
+    return await this.backend.execute(identifier, cmd, args, stdin, env, maxExecutionSeconds);
   }
 
   /**

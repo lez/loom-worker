@@ -104,6 +104,7 @@ Worker                          Adapter
 ```typescript
 {
   "type": "execute",
+  "identifier": "abc123",
   "cmd": "python3",
   "args": ["script.py", "--verbose"],
   "stdin": "input data\nmore data",
@@ -114,7 +115,7 @@ Worker                          Adapter
 }
 ```
 
-That's it. No job IDs, no timeouts, no queue positions. Just "execute this command".
+The `identifier` field is a unique job identifier provided by the worker. Adapters can use it for logging, resource naming (e.g., VM names), or tracking.
 
 ### Adapter → Worker
 
@@ -239,8 +240,8 @@ Each adapter configures itself via environment variables:
 
 **loom-adapter-multipass:**
 ```bash
-ADAPTER_SOCKET=/tmp/loom-adapter-multipass.sock
-MULTIPASS_IMAGE=ubuntu:22.04
+ADAPTER_SOCKET=/tmp/loom-adapter.sock
+MULTIPASS_IMAGE=loom-worker-v1
 MULTIPASS_CPUS=2
 MULTIPASS_MEM=2G
 MULTIPASS_DISK=10G
@@ -315,7 +316,7 @@ async function handleConnection(conn: Deno.Conn) {
       return;
     }
     
-    const { cmd, args, stdin, env } = message;
+    const { identifier, cmd, args, stdin, env } = message;
     
     // Send started
     await send({ type: "started" });
@@ -402,7 +403,7 @@ EXECUTION_ADAPTER=unix:///tmp/loom-adapter.sock loom-worker
 
 ```bash
 # Test with netcat
-echo '{"type":"execute","cmd":"echo","args":["hello"],"stdin":"","env":{}}' | nc -U /tmp/loom-adapter.sock
+echo '{"type":"execute","identifier":"test1","cmd":"echo","args":["hello"],"stdin":"","env":{}}' | nc -U /tmp/loom-adapter.sock
 
 # Expected output:
 # {"type":"started"}
@@ -450,8 +451,8 @@ After=network.target
 [Service]
 Type=simple
 User=loom
-Environment="ADAPTER_SOCKET=/tmp/loom-adapter-multipass.sock"
-Environment="MULTIPASS_IMAGE=ubuntu:22.04"
+Environment="ADAPTER_SOCKET=/tmp/loom-adapter.sock"
+Environment="MULTIPASS_IMAGE=loom-worker-v1"
 Environment="VM_POOL_SIZE=3"
 ExecStart=/usr/local/bin/loom-adapter-multipass
 Restart=always

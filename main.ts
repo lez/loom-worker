@@ -320,6 +320,7 @@ async function executeJob(job: Job): Promise<void> {
 
     // Execute with generic backend (subprocess pattern)
     const result = await executionService.execute(
+      job.id,
       job.request.cmd,
       job.request.args,
       job.request.stdin,
