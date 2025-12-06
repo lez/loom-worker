@@ -106,7 +106,11 @@ export class ShellExecutionBackend implements ExecutionBackend {
       const timeoutPromise = new Promise<never>((_, reject) => {
         setTimeout(async () => {
           timedOut = true;
-          process.kill("SIGTERM");
+          try {
+            process.kill("SIGTERM");
+          } catch {
+            // Process may have already terminated
+          }
           // Give it 2 seconds to terminate gracefully, then force kill
           setTimeout(() => {
             try {

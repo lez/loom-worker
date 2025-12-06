@@ -1,0 +1,260 @@
+import { ExecutionBackend, ExecutionResult } from "./interface.ts";
+
+/**
+ * Adapter message types for the protocol
+ */
+interface ExecuteMessage {
+  type: "execute";
+  cmd: string;
+  args: string[];
+  stdin: string;
+  env: Record<string, string>;
+}
+
+interface StartedMessage {
+  type: "started";
+}
+
+interface StdoutMessage {
+  type: "stdout";
+  data: string;
+}
+
+interface StderrMessage {
+  type: "stderr";
+  data: string;
+}
+
+interface CompletedMessage {
+  type: "completed";
+  exitCode: number;
+  duration: number;
+}
+
+interface ErrorMessage {
+  type: "error";
+  error: string;
+}
+
+type AdapterMessage =
+  | StartedMessage
+  | StdoutMessage
+  | StderrMessage
+  | CompletedMessage
+  | ErrorMessage;
+
+/**
+ * Execution backend that delegates to an external adapter service via Unix domain socket
+ * Follows the adapter protocol documented in docs/execution_adapters.md
+ */
+export class AdapterExecutionBackend implements ExecutionBackend {
+  private socketPath: string;
+
+  constructor(socketPath: string) {
+    this.socketPath = socketPath;
+  }
+
+  async isAvailable(): Promise<boolean> {
+    try {
+      // Try to connect to the socket
+      const conn = await Deno.connect({
+        path: this.socketPath,
+        transport: "unix",
+      });
+      conn.close();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  getName(): string {
+    return `adapter:${this.socketPath}`;
+  }
+
+  async execute(
+    cmd: string,
+    args: string[],
+    stdin: string,
+    env: Record<string, string>,
+    maxExecutionSeconds: number
+  ): Promise<ExecutionResult> {
+    const startTime = Date.now();
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    let exitCode = 1;
+    let duration = 0;
+    let timedOut = false;
+
+    try {
+      // Connect to adapter socket
+      const conn = await Deno.connect({
+        path: this.socketPath,
+        transport: "unix",
+      });
+
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+
+      // Helper to send line-delimited JSON
+      const send = async (msg: ExecuteMessage) => {
+        const line = JSON.stringify(msg) + "\n";
+        await conn.write(encoder.encode(line));
+      };
+
+      // Helper to read line-delimited JSON
+      let buffer = "";
+      const receive = async (): Promise<AdapterMessage | null> => {
+        while (true) {
+          const chunk = new Uint8Array(4096);
+          const n = await conn.read(chunk);
+          
+          if (n === null) {
+            // Connection closed
+            if (buffer.trim()) {
+              // Try to parse remaining buffer
+              try {
+                return JSON.parse(buffer.trim());
+              } catch {
+                return null;
+              }
+            }
+            return null;
+          }
+
+          buffer += decoder.decode(chunk.subarray(0, n));
+
+          const newlineIndex = buffer.indexOf("\n");
+          if (newlineIndex >= 0) {
+            const line = buffer.slice(0, newlineIndex);
+            buffer = buffer.slice(newlineIndex + 1);
+            
+            if (line.trim()) {
+              return JSON.parse(line);
+            }
+          }
+        }
+      };
+
+      // Set up timeout
+      const timeoutMs = maxExecutionSeconds * 1000;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        try {
+          conn.close();
+        } catch {
+          // Ignore close errors
+        }
+      }, timeoutMs);
+
+      try {
+        // Send execute message
+        await send({
+          type: "execute",
+          cmd,
+          args,
+          stdin,
+          env,
+        });
+
+        // Read responses
+        let started = false;
+        while (true) {
+          const message = await receive();
+          
+          if (!message) {
+            // Connection closed
+            break;
+          }
+
+          switch (message.type) {
+            case "started":
+              started = true;
+              console.log(`   ✓ Adapter started execution`);
+              break;
+
+            case "stdout":
+              stdoutChunks.push(message.data);
+              break;
+
+            case "stderr":
+              stderrChunks.push(message.data);
+              break;
+
+            case "completed":
+              exitCode = message.exitCode;
+              duration = message.duration;
+              clearTimeout(timeoutId);
+              conn.close();
+              
+              return {
+                exitCode,
+                stdout: stdoutChunks.join(""),
+                stderr: stderrChunks.join(""),
+                duration,
+              };
+
+            case "error":
+              clearTimeout(timeoutId);
+              conn.close();
+              
+              return {
+                exitCode: 1,
+                stdout: stdoutChunks.join(""),
+                stderr: `Adapter error: ${message.error}`,
+                duration: Math.floor((Date.now() - startTime) / 1000),
+              };
+          }
+        }
+
+        // Connection closed without completion message
+        clearTimeout(timeoutId);
+        
+        if (timedOut) {
+          return {
+            exitCode: 124,
+            stdout: stdoutChunks.join(""),
+            stderr: stderrChunks.join("") + 
+              `\n\n[Process killed: exceeded maximum execution time of ${maxExecutionSeconds}s]`,
+            duration: maxExecutionSeconds,
+          };
+        }
+
+        return {
+          exitCode: 1,
+          stdout: stdoutChunks.join(""),
+          stderr: stderrChunks.join("") + "\n\nAdapter connection closed unexpectedly",
+          duration: Math.floor((Date.now() - startTime) / 1000),
+        };
+
+      } finally {
+        clearTimeout(timeoutId);
+        try {
+          conn.close();
+        } catch {
+          // Ignore close errors
+        }
+      }
+
+    } catch (error) {
+      const duration = Math.floor((Date.now() - startTime) / 1000);
+      
+      if (timedOut) {
+        return {
+          exitCode: 124,
+          stdout: stdoutChunks.join(""),
+          stderr: stderrChunks.join("") + 
+            `\n\n[Process killed: exceeded maximum execution time of ${maxExecutionSeconds}s]`,
+          duration: maxExecutionSeconds,
+        };
+      }
+
+      return {
+        exitCode: 1,
+        stdout: stdoutChunks.join(""),
+        stderr: `Failed to communicate with adapter: ${error}`,
+        duration,
+      };
+    }
+  }
+}
