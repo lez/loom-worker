@@ -11,6 +11,9 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
+# SSH options to handle password prompts
+SSH_OPTS="-o StrictHostKeyChecking=no"
+
 # Function to print colored output
 print_info() {
     echo -e "${GREEN}ℹ️  $1${NC}"
@@ -44,15 +47,15 @@ echo ""
 # Create remote directory
 print_info "Creating remote directory..."
 if [[ "$REMOTE_PATH" == /opt/* ]] || [[ "$REMOTE_PATH" == /usr/* ]]; then
-    print_warn "Path requires sudo permissions"
-    ssh "$REMOTE_HOST" "sudo mkdir -p $REMOTE_PATH && sudo chown \$USER:\$USER $REMOTE_PATH"
+    print_warn "Path requires sudo permissions (you may be prompted for password)"
+    ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo mkdir -p $REMOTE_PATH && sudo chown \$USER:\$USER $REMOTE_PATH"
 else
-    ssh "$REMOTE_HOST" "mkdir -p $REMOTE_PATH"
+    ssh $SSH_OPTS "$REMOTE_HOST" "mkdir -p $REMOTE_PATH"
 fi
 
 # Copy source files
-print_info "Copying source files..."
-rsync -avz --exclude='node_modules' --exclude='data' --exclude='build' --exclude='.git' --exclude='.env' \
+print_info "Copying source files (you may be prompted for password)..."
+rsync -avz -e "ssh $SSH_OPTS" --exclude='node_modules' --exclude='data' --exclude='build' --exclude='.git' --exclude='.env' \
     ./ "$REMOTE_HOST:$REMOTE_PATH/"
 
 print_info "Source files copied successfully"
@@ -63,8 +66,8 @@ if [ -f ".env" ]; then
     read -p "Do you want to copy it to the remote machine? (y/N) " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        print_info "Copying .env file..."
-        scp .env "$REMOTE_HOST:$REMOTE_PATH/.env"
+        print_info "Copying .env file (you may be prompted for password)..."
+        scp $SSH_OPTS .env "$REMOTE_HOST:$REMOTE_PATH/.env"
     else
         print_warn "Skipping .env copy - you'll need to create it manually on the remote machine"
     fi
@@ -74,31 +77,31 @@ else
 fi
 
 # Check if Deno is installed on remote machine
-print_info "Checking for Deno on remote machine..."
-if ssh "$REMOTE_HOST" "command -v deno &> /dev/null"; then
-    DENO_VERSION=$(ssh "$REMOTE_HOST" "deno --version | head -n1")
+print_info "Checking for Deno on remote machine (you may be prompted for password)..."
+if ssh $SSH_OPTS "$REMOTE_HOST" "command -v deno &> /dev/null"; then
+    DENO_VERSION=$(ssh $SSH_OPTS "$REMOTE_HOST" "deno --version | head -n1")
     print_info "Deno found: $DENO_VERSION"
     DENO_CMD="deno"
 else
     print_warn "Deno not found in PATH, checking ~/.deno/bin..."
-    if ssh "$REMOTE_HOST" "test -f ~/.deno/bin/deno"; then
+    if ssh $SSH_OPTS "$REMOTE_HOST" "test -f ~/.deno/bin/deno"; then
         print_info "Deno found in ~/.deno/bin"
-        DENO_VERSION=$(ssh "$REMOTE_HOST" "~/.deno/bin/deno --version | head -n1")
+        DENO_VERSION=$(ssh $SSH_OPTS "$REMOTE_HOST" "~/.deno/bin/deno --version | head -n1")
         print_info "Deno version: $DENO_VERSION"
         DENO_CMD="~/.deno/bin/deno"
     else
         print_warn "Deno not found on remote machine"
-        print_info "Installing Deno..."
-        ssh "$REMOTE_HOST" "curl -fsSL https://deno.land/install.sh | sh"
+        print_info "Installing Deno (you may be prompted for password)..."
+        ssh $SSH_OPTS "$REMOTE_HOST" "curl -fsSL https://deno.land/install.sh | sh"
         print_info "Adding Deno to PATH for current session..."
-        ssh "$REMOTE_HOST" "echo 'export PATH=\"\$HOME/.deno/bin:\$PATH\"' >> ~/.bashrc"
+        ssh $SSH_OPTS "$REMOTE_HOST" "echo 'export PATH=\"\$HOME/.deno/bin:\$PATH\"' >> ~/.bashrc"
         DENO_CMD="~/.deno/bin/deno"
     fi
 fi
 
 # Install dependencies on remote machine
-print_info "Installing dependencies on remote machine..."
-ssh "$REMOTE_HOST" "cd $REMOTE_PATH && $DENO_CMD install --entrypoint main.ts"
+print_info "Installing dependencies on remote machine (you may be prompted for password)..."
+ssh $SSH_OPTS "$REMOTE_HOST" "cd $REMOTE_PATH && $DENO_CMD install --allow-scripts=npm:sqlite3"
 print_info "Dependencies installed successfully"
 
 # Get the remote username
@@ -116,7 +119,7 @@ Type=simple
 User=$REMOTE_USER
 WorkingDirectory=$REMOTE_PATH
 Environment="PATH=/home/$REMOTE_USER/.cargo/bin:/home/$REMOTE_USER/.deno/bin:/usr/local/bin:/usr/bin:/bin"
-ExecStart=/home/$REMOTE_USER/.deno/bin/deno run --allow-all main.ts
+ExecStart=/home/$REMOTE_USER/.deno/bin/deno run --allow-all --allow-scripts=npm:sqlite3 main.ts
 Restart=always
 RestartSec=10
 StandardOutput=journal
@@ -132,24 +135,24 @@ WantedBy=multi-user.target
 EOF
 
 # Copy systemd service file
-print_info "Copying systemd service file..."
-scp /tmp/loom-worker.service "$REMOTE_HOST:/tmp/loom-worker.service"
+print_info "Copying systemd service file (you may be prompted for password)..."
+scp $SSH_OPTS /tmp/loom-worker.service "$REMOTE_HOST:/tmp/loom-worker.service"
 rm /tmp/loom-worker.service
 
 # Check if service is already installed
-if ssh "$REMOTE_HOST" "test -f /etc/systemd/system/loom-worker.service"; then
+if ssh $SSH_OPTS "$REMOTE_HOST" "test -f /etc/systemd/system/loom-worker.service"; then
     print_info "Systemd service already exists"
     read -p "Do you want to update and restart the service? (y/N) " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        print_info "Updating systemd service..."
-        ssh "$REMOTE_HOST" "sudo mv /tmp/loom-worker.service /etc/systemd/system/"
-        ssh "$REMOTE_HOST" "sudo systemctl daemon-reload"
-        ssh "$REMOTE_HOST" "sudo systemctl restart loom-worker"
+        print_info "Updating systemd service (you may be prompted for sudo password)..."
+        ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo mv /tmp/loom-worker.service /etc/systemd/system/"
+        ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo systemctl daemon-reload"
+        ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo systemctl restart loom-worker"
         print_info "✅ Service updated and restarted"
         echo ""
         print_info "Check logs with:"
-        echo "  sudo journalctl -u loom-worker -f"
+        echo "  ssh $REMOTE_HOST 'sudo journalctl -u loom-worker -f'"
     else
         print_warn "Service file left in /tmp/loom-worker.service"
     fi
@@ -158,15 +161,15 @@ else
     read -p "Do you want to install and start the service now? (y/N) " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        print_info "Installing systemd service..."
-        ssh "$REMOTE_HOST" "sudo mv /tmp/loom-worker.service /etc/systemd/system/"
-        ssh "$REMOTE_HOST" "sudo systemctl daemon-reload"
-        ssh "$REMOTE_HOST" "sudo systemctl enable loom-worker"
-        ssh "$REMOTE_HOST" "sudo systemctl start loom-worker"
+        print_info "Installing systemd service (you may be prompted for sudo password)..."
+        ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo mv /tmp/loom-worker.service /etc/systemd/system/"
+        ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo systemctl daemon-reload"
+        ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo systemctl enable loom-worker"
+        ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo systemctl start loom-worker"
         print_info "✅ Service installed and started"
         echo ""
         print_info "Check logs with:"
-        echo "  sudo journalctl -u loom-worker -f"
+        echo "  ssh $REMOTE_HOST 'sudo journalctl -u loom-worker -f'"
     else
         print_info "Service file copied to /tmp/loom-worker.service"
         echo ""
