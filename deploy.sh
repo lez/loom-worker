@@ -127,8 +127,8 @@ StandardError=journal
 
 # Security settings
 NoNewPrivileges=true
-PrivateTmp=true
 ReadWritePaths=$REMOTE_PATH
+ReadWritePaths=/tmp
 
 [Install]
 WantedBy=multi-user.target
