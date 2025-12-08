@@ -73,31 +73,81 @@ export class CashuService {
   }
 
   /**
-   * Validate and redeem a payment token
+   * Validate and redeem a payment token with retry logic for network errors
    * Returns the amount received in sats
    */
-  async redeemToken(token: string): Promise<number> {
-    try {
-      console.log(`💰 Redeeming payment token...`);
-      
-      // Get balance before receiving
-      const balanceBefore = await this.getBalance();
-      
-      // Receive the token using coco
-      await this.manager.wallet.receive(token);
-      
-      // Get balance after to calculate received amount
-      const balanceAfter = await this.getBalance();
-      const amount = balanceAfter - balanceBefore;
-      
-      console.log(`   ✅ Token received: ${amount} sats`);
-      console.log(`   💼 Current balance: ${balanceAfter} sats`);
-      
-      return amount;
-    } catch (error) {
-      console.error(`   ❌ Failed to redeem token:`, error);
-      throw new Error(`Invalid or already spent payment token: ${error}`);
+  async redeemToken(token: string, maxRetries: number = 3, timeoutSeconds: number = 30): Promise<number> {
+    let lastError: Error | null = null;
+    
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        console.log(`💰 Redeeming payment token... (attempt ${attempt}/${maxRetries}, timeout: ${timeoutSeconds}s)`);
+        
+        // Get balance before receiving
+        const balanceBefore = await this.getBalance();
+        
+        // Receive the token using coco with timeout
+        const receivePromise = this.manager.wallet.receive(token);
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Token redemption timed out')), timeoutSeconds * 1000)
+        );
+        
+        await Promise.race([receivePromise, timeoutPromise]);
+        
+        // Get balance after to calculate received amount
+        const balanceAfter = await this.getBalance();
+        const amount = balanceAfter - balanceBefore;
+        
+        console.log(`   ✅ Token received: ${amount} sats`);
+        console.log(`   💼 Current balance: ${balanceAfter} sats`);
+        
+        return amount;
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        const errorMsg = lastError.message.toLowerCase();
+        
+        // Check if this is a definitive mint error (don't retry these)
+        const isMintError =
+          errorMsg.includes('already spent') ||
+          errorMsg.includes('invalid token') ||
+          errorMsg.includes('token not found') ||
+          errorMsg.includes('insufficient balance') ||
+          errorMsg.includes('quote not found');
+        
+        if (isMintError) {
+          console.error(`   ❌ Mint rejected token (not retrying):`, lastError.message);
+          throw new Error(`Token rejected by mint: ${lastError.message}`);
+        }
+        
+        // Check if this is a network error or timeout (should retry)
+        const isRetryableError =
+          errorMsg.includes('network') ||
+          errorMsg.includes('broken pipe') ||
+          errorMsg.includes('connection') ||
+          errorMsg.includes('timeout') ||
+          errorMsg.includes('timed out') ||
+          errorMsg.includes('econnrefused');
+        
+        if (isRetryableError) {
+          console.error(`   ❌ Network/timeout error on attempt ${attempt}/${maxRetries}:`, lastError.message);
+          
+          // If this isn't the last attempt, wait before retrying
+          if (attempt < maxRetries) {
+            const delayMs = attempt * 1000; // Exponential backoff: 1s, 2s, 3s
+            console.log(`   ⏳ Retrying in ${delayMs}ms...`);
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+            continue;
+          }
+        }
+        
+        // Unknown error or last retry failed
+        console.error(`   ❌ Failed to redeem token:`, lastError);
+        throw new Error(`Payment token redemption failed: ${lastError.message}`);
+      }
     }
+    
+    // All retries failed
+    throw new Error(`Payment token redemption failed after ${maxRetries} attempts: ${lastError?.message}`);
   }
 
   /**

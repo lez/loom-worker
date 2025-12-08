@@ -104,11 +104,12 @@ export class AdapterExecutionBackend implements ExecutionBackend {
         await conn.write(encoder.encode(line));
       };
 
-      // Helper to read line-delimited JSON
+      // Helper to read line-delimited JSON with larger buffer to handle high-volume output
       let buffer = "";
       const receive = async (): Promise<AdapterMessage | null> => {
         while (true) {
-          const chunk = new Uint8Array(4096);
+          // Use 64KB buffer instead of 4KB to reduce backpressure on high-volume output
+          const chunk = new Uint8Array(65536);
           const n = await conn.read(chunk);
           
           if (n === null) {
@@ -162,13 +163,17 @@ export class AdapterExecutionBackend implements ExecutionBackend {
 
         // Read responses
         let started = false;
+        let messageCount = 0;
         while (true) {
           const message = await receive();
           
           if (!message) {
-            // Connection closed
+            // Connection closed without completion message
+            console.log(`   ⚠️  Connection closed after ${messageCount} messages (no completion received)`);
             break;
           }
+
+          messageCount++;
 
           switch (message.type) {
             case "started":
@@ -178,16 +183,25 @@ export class AdapterExecutionBackend implements ExecutionBackend {
 
             case "stdout":
               stdoutChunks.push(message.data);
+              // Yield to event loop every 10 messages to prevent blocking
+              if (messageCount % 10 === 0) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+              }
               break;
 
             case "stderr":
               stderrChunks.push(message.data);
+              // Yield to event loop every 10 messages to prevent blocking
+              if (messageCount % 10 === 0) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+              }
               break;
 
             case "completed":
               exitCode = message.exitCode;
               duration = message.duration;
               clearTimeout(timeoutId);
+              console.log(`   ✓ Received completion message (exit=${exitCode}, duration=${duration}s)`);
               conn.close();
               
               return {
