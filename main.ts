@@ -141,11 +141,9 @@ function parseJobRequest(event: any): JobRequest | null {
 /**
  * Calculate maximum execution time from payment
  */
-function calculateMaxExecutionTime(paidAmountMsats: number): number {
+function calculateMaxExecutionTime(paidAmount: number): number {
   // maxTime = paidAmount / pricePerSecond
-  // Convert price from sats to msats
-  const pricePerSecondMsats = PRICE * 1000;
-  return Math.floor(paidAmountMsats / pricePerSecondMsats);
+  return Math.floor(paidAmount / PRICE);
 }
 
 /**
@@ -189,14 +187,13 @@ async function processJobRequest(request: JobRequest): Promise<void> {
   }
 
   // Validate and redeem payment
-  let paidAmountSats: number;
+  let paidAmount: number;
   try {
-    paidAmountSats = await cashuService.redeemToken(request.paymentToken);
-    const paidAmountMsats = paidAmountSats * 1000;
-    console.log(`   💰 Payment received: ${paidAmountSats} sats`);
+    paidAmount = await cashuService.redeemToken(request.paymentToken);
+    console.log(`   💰 Payment received: ${paidAmount} sats`);
     
     // Calculate max execution time
-    const maxExecutionTime = calculateMaxExecutionTime(paidAmountMsats);
+    const maxExecutionTime = calculateMaxExecutionTime(paidAmount);
     console.log(`   ⏱️  Max execution time: ${maxExecutionTime}s`);
     
     if (maxExecutionTime < MIN_DURATION) {
@@ -275,7 +272,7 @@ async function processJobRequest(request: JobRequest): Promise<void> {
     id: request.id,
     request,
     status: STATUS_QUEUED,
-    paidAmountMsats: paidAmountSats * 1000
+    paidAmount: paidAmount
   };
 
   // Add to queue
@@ -313,7 +310,7 @@ async function executeJob(job: Job): Promise<void> {
     );
 
     // Calculate max execution time from payment
-    const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmountMsats || 0);
+    const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmount || 0);
 
     // Execute with generic backend (subprocess pattern)
     const result = await executionService.execute(
@@ -333,23 +330,20 @@ async function executeJob(job: Job): Promise<void> {
 
     console.log(`   ${job.exitCode === 0 ? '✅' : '❌'} Job ${job.status} in ${job.duration}s (exit code: ${job.exitCode})`);
 
-    // Calculate actual cost in msats (charge at least MIN_DURATION)
+    // Calculate actual cost (charge at least MIN_DURATION)
     const billableDuration = Math.max(job.duration, MIN_DURATION);
-    const actualCostMsats = PRICE * 1000 * billableDuration;
-    console.log(`   💰 Actual cost: ${actualCostMsats} msats (${Math.ceil(actualCostMsats / 1000)} sats) for ${billableDuration}s (min: ${MIN_DURATION}s)`);
+    const actualCost = Math.ceil(PRICE * billableDuration);
+    console.log(`   💰 Actual cost: ${actualCost} sats for ${billableDuration}s (min: ${MIN_DURATION}s)`);
 
-    // Calculate change
-    const paidAmountMsats = job.paidAmountMsats || 0;
-    const changeAmountMsats = paidAmountMsats - actualCostMsats;
+    // Calculate change (round down to whole number)
+    const paidAmount = job.paidAmount || 0;
+    const changeAmount = Math.floor(paidAmount - actualCost);
     
     let changeToken: string | undefined;
-    if (changeAmountMsats > 0) {
+    if (changeAmount > 0) {
       try {
-        const changeAmountSats = Math.floor(changeAmountMsats / 1000);
-        if (changeAmountSats > 0) {
-          changeToken = await cashuService.createChangeToken(changeAmountSats);
-          console.log(`   💸 Change token created: ${changeAmountSats} sats`);
-        }
+        changeToken = await cashuService.createChangeToken(changeAmount);
+        console.log(`   💸 Change token created: ${changeAmount} sats`);
       } catch (error) {
         console.error(`   ⚠️  Failed to create change token:`, error);
       }
@@ -399,7 +393,7 @@ async function executeJob(job: Job): Promise<void> {
     if (job.status === STATUS_FAILED) {
       if (job.exitCode === 124) {
         // Timeout error - exit code 124 is standard for timeout
-        const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmountMsats || 0);
+        const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmount || 0);
         errorMessage = `Job exceeded maximum execution time of ${maxExecutionSeconds}s. Insufficient payment provided - please increase payment amount to allow longer execution.`;
       } else {
         errorMessage = `Command failed with exit code ${job.exitCode}`;
@@ -428,6 +422,22 @@ async function executeJob(job: Job): Promise<void> {
     job.duration = job.startTime ? Math.floor((job.endTime - job.startTime) / 1000) : 0;
     job.errorMessage = error instanceof Error ? error.message : String(error);
 
+    // Calculate change even for exception failures (round down to whole number)
+    const billableDuration = Math.max(job.duration, MIN_DURATION);
+    const actualCost = Math.ceil(PRICE * billableDuration);
+    const paidAmount = job.paidAmount || 0;
+    const changeAmount = Math.floor(paidAmount - actualCost);
+    
+    let changeToken: string | undefined;
+    if (changeAmount > 0) {
+      try {
+        changeToken = await cashuService.createChangeToken(changeAmount);
+        console.log(`   💸 Change token created for failed job: ${changeAmount} sats`);
+      } catch (changeError) {
+        console.error(`   ⚠️  Failed to create change token:`, changeError);
+      }
+    }
+
     // Wait 1 second to ensure final status has a newer timestamp than "running" status
     await new Promise(resolve => setTimeout(resolve, 1000));
 
@@ -445,7 +455,7 @@ async function executeJob(job: Job): Promise<void> {
       job.duration,
       '',
       '',
-      undefined,
+      changeToken,
       job.errorMessage
     );
   } finally {

@@ -14,7 +14,7 @@ export interface Job {
   id: string;
   request: JobRequest;
   status: JobStatus;
-  paidAmountMsats?: number;
+  paidAmount?: number;
   startTime?: number;
   endTime?: number;
   duration?: number;

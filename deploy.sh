@@ -142,20 +142,24 @@ rm /tmp/loom-worker.service
 # Check if service is already installed
 if ssh $SSH_OPTS "$REMOTE_HOST" "test -f /etc/systemd/system/loom-worker.service"; then
     print_info "Systemd service already exists"
-    read -p "Do you want to update and restart the service? (y/N) " -n 1 -r
+    read -p "Do you want to update the service file? (y/N) " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        print_info "Updating systemd service (you may be prompted for sudo password)..."
+        print_info "Updating systemd service file (you may be prompted for sudo password)..."
         ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo mv /tmp/loom-worker.service /etc/systemd/system/"
         ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo systemctl daemon-reload"
-        ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo systemctl restart loom-worker"
-        print_info "✅ Service updated and restarted"
-        echo ""
-        print_info "Check logs with:"
-        echo "  ssh $REMOTE_HOST 'sudo journalctl -u loom-worker -f'"
     else
-        print_warn "Service file left in /tmp/loom-worker.service"
+        print_info "Skipping service file update"
+        ssh $SSH_OPTS "$REMOTE_HOST" "rm /tmp/loom-worker.service"
     fi
+    
+    # Always restart the service after deployment
+    print_info "Restarting service (you may be prompted for sudo password)..."
+    ssh $SSH_OPTS -t "$REMOTE_HOST" "sudo systemctl restart loom-worker"
+    print_info "✅ Service restarted"
+    echo ""
+    print_info "Check logs with:"
+    echo "  ssh $REMOTE_HOST 'sudo journalctl -u loom-worker -f'"
 else
     print_warn "Systemd service not installed yet"
     read -p "Do you want to install and start the service now? (y/N) " -n 1 -r
