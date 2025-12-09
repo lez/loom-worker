@@ -131,68 +131,95 @@ export class NostrService {
   }
 
   /**
-   * Subscribe to whitelist updates (NIP-51 list)
-   * Returns an observable of whitelist events
+   * Subscribe to whitelist updates from any replaceable event with p tags
+   * Supports naddr, nevent, or kind:pubkey[:d_tag] formats
+   * Returns an observable that continuously emits the latest version
+   *
+   * Uses the Applesauce pattern:
+   * 1. Relay subscription populates the event store
+   * 2. Event store subscription emits updates when newer versions arrive
    */
   subscribeToWhitelist(eventAddress: string): Observable<NostrEvent> {
-    // Parse event address - support both naddr and kind:pubkey:d_tag formats
     let kind: number;
     let pubkey: string;
-    let dTag: string;
+    let identifier: string | undefined;
     let relays: string[] | undefined;
 
-    if (eventAddress.startsWith('naddr1')) {
-      // Decode naddr format using nostr-tools
-      try {
-        const decoded = nip19.decode(eventAddress);
-        if (decoded.type !== 'naddr') {
-          throw new Error('Expected naddr format');
-        }
+    // Try to decode as naddr first
+    try {
+      const decoded = nip19.decode(eventAddress);
+      
+      if (decoded.type === 'naddr') {
         kind = decoded.data.kind;
         pubkey = decoded.data.pubkey;
-        dTag = decoded.data.identifier;
+        identifier = decoded.data.identifier;
         relays = decoded.data.relays;
-      } catch (error) {
-        throw new Error(`Failed to decode naddr: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      } else if (decoded.type === 'nevent') {
+        // For nevent, we can't use replaceable/addressable subscriptions
+        // Fall back to event ID subscription
+        const filter = { ids: [decoded.data.id] };
+        console.log(`👂 Subscribing to whitelist by event ID: ${decoded.data.id.substring(0, 16)}...`);
+        
+        // Start relay subscription to populate store
+        this.relayPool.subscription(decoded.data.relays || NOSTR_RELAYS, filter).pipe(
+          onlyEvents(),
+          mapEventsToStore(this.eventStore)
+        ).subscribe();
+        
+        // Return event store subscription
+        return this.eventStore.event(decoded.data.id) as Observable<NostrEvent>;
+      } else {
+        throw new Error(`Unsupported nostr entity type: ${decoded.type}`);
       }
-    } else {
-      // Parse kind:pubkey:d_tag format
-      const [kindStr, pubkeyStr, dTagStr] = eventAddress.split(':');
-      if (!kindStr || !pubkeyStr || !dTagStr) {
-        throw new Error('Invalid event address format. Expected: naddr1... or kind:pubkey:d_tag');
+    } catch {
+      // Fallback: parse as kind:pubkey[:d_tag] format
+      const parts = eventAddress.split(':');
+      if (parts.length < 2) {
+        throw new Error('Invalid event address format. Expected: naddr1..., nevent1..., or kind:pubkey[:d_tag]');
       }
-      kind = parseInt(kindStr, 10);
-      pubkey = pubkeyStr;
-      dTag = dTagStr;
+      
+      kind = parseInt(parts[0], 10);
+      pubkey = parts[1];
+      identifier = parts[2];
+      
+      if (isNaN(kind)) {
+        throw new Error('Invalid kind in event address');
+      }
       relays = undefined;
     }
 
-    const filter = {
+    // Build filter for relay subscription
+    const filter: any = {
       kinds: [kind],
-      authors: [pubkey],
-      '#d': [dTag]
+      authors: [pubkey]
     };
+    if (identifier && kind >= 30000 && kind < 40000) {
+      filter['#d'] = [identifier];
+    }
 
-    console.log(`👂 Subscribing to whitelist: ${JSON.stringify(filter)}`);
+    console.log(`👂 Subscribing to whitelist: kind=${kind}, pubkey=${pubkey.substring(0, 16)}...${identifier ? `, d=${identifier}` : ''}`);
 
-    // Create subscription using Applesauce pattern
-    // This will emit immediately with any existing events from the store
-    // @ts-ignore - RxJS version conflicts between applesauce packages
-    const whitelist$ = merge(
-      this.eventStore.filters(filter),
-      this.relayPool.subscription(relays ? relays : NOSTR_RELAYS, filter).pipe(onlyEvents())
-    ).pipe(
+    // Start relay subscription to populate the event store
+    // This runs in the background and adds events to the store
+    this.relayPool.subscription(relays || NOSTR_RELAYS, filter).pipe(
       onlyEvents(),
-      mapEventsToStore(this.eventStore),
-      distinct((e: any) => e.id),
-      mapEventsToTimeline(),
-      withImmediateValueOrDefault([]),
-      // Since it's a replaceable event, only keep the latest (last in sorted timeline)
-      mergeMap((events: any[]) => events.length > 0 ? [events[events.length - 1]] : []),
-      take(1)
-    );
+      mapEventsToStore(this.eventStore)
+    ).subscribe();
 
-    return whitelist$ as Observable<NostrEvent>;
+    // Return the appropriate event store subscription based on event type
+    if (kind >= 30000 && kind < 40000 && identifier) {
+      // Parameterized replaceable event (30000-39999) - use addressable()
+      console.log(`   Using addressable subscription for kind ${kind}`);
+      return this.eventStore.addressable({ kind, pubkey, identifier }) as Observable<NostrEvent>;
+    } else if (kind >= 10000 && kind < 20000) {
+      // Regular replaceable event (10000-19999) - use replaceable()
+      console.log(`   Using replaceable subscription for kind ${kind}`);
+      return this.eventStore.replaceable(kind, pubkey) as Observable<NostrEvent>;
+    } else {
+      // For other kinds, fall back to filters
+      console.log(`   Using filters subscription for kind ${kind}`);
+      return this.eventStore.filters(filter) as Observable<NostrEvent>;
+    }
   }
 
   /**

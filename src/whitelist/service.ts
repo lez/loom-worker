@@ -63,14 +63,27 @@ export class WhitelistService {
         return;
       }
 
+      // Log event details for debugging
+      console.log(`📋 Processing whitelist event:`);
+      console.log(`   Event ID: ${event.id.substring(0, 16)}...`);
+      console.log(`   Created: ${new Date(event.created_at * 1000).toISOString()}`);
+      console.log(`   Kind: ${event.kind}`);
+
       // Extract pubkeys from p tags
       const pubkeys = event.tags
         .filter((tag: string[]) => tag[0] === 'p')
         .map((tag: string[]) => tag[1]);
 
+      const previousSize = this.whitelistedPubkeys.size;
       this.whitelistedPubkeys = new Set(pubkeys);
       
-      console.log(`📋 Whitelist updated: ${pubkeys.length} pubkeys allowed`);
+      if (previousSize === 0) {
+        console.log(`   Status: Whitelist loaded with ${pubkeys.length} pubkeys`);
+      } else if (previousSize !== pubkeys.length) {
+        console.log(`   Status: Whitelist updated: ${previousSize} → ${pubkeys.length} pubkeys`);
+      } else {
+        console.log(`   Status: Whitelist refreshed (same ${pubkeys.length} pubkeys)`);
+      }
     } catch (error) {
       console.error('❌ Failed to update whitelist:', error);
     }

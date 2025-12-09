@@ -56,25 +56,22 @@ const whitelistService = new WhitelistService(
   nostrService.eventStore
 );
 
-// Subscribe to whitelist updates if enabled and wait for initial load
+// Subscribe to whitelist updates if enabled
 if (WHITELIST_ENABLED) {
   console.log('⏳ Loading whitelist...');
   const whitelist$ = nostrService.subscribeToWhitelist(WHITELIST_EVENT_ID);
   
+  // Subscribe to continuous updates
+  whitelistService.subscribeToWhitelist(whitelist$);
+  
   try {
-    // Wait for the first whitelist event using firstValueFrom (like receipt-cash pattern)
-    const firstEvent = await firstValueFrom(whitelist$);
-    
-    // Subscribe to ongoing updates
-    whitelistService.subscribeToWhitelist(whitelist$);
+    // Wait for the first whitelist event to ensure we have initial data
+    await firstValueFrom(whitelist$);
     
     console.log(`✅ Whitelist loaded: ${whitelistService.getWhitelistSize()} pubkeys`);
-    if (whitelistService.getWhitelistSize() > 0) {
-      console.log(`   Whitelisted pubkeys: ${whitelistService.getWhitelistedPubkeys().map(p => p.substring(0, 16) + '...').join(', ')}`);
-    }
   } catch (error) {
-    console.error('❌ Failed to load whitelist:', error);
-    console.warn('⚠️  Continuing without whitelist...');
+    console.error('❌ Failed to load initial whitelist:', error);
+    console.warn('⚠️  Continuing without initial whitelist (will update if events arrive)...');
   }
 } else {
   console.log('⚠️  Whitelist is DISABLED - all pubkeys will be accepted');
