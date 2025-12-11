@@ -151,6 +151,7 @@ function calculateMaxExecutionTime(paidAmount: number): number {
  */
 async function processJobRequest(request: JobRequest): Promise<void> {
   console.log(`\n📋 New job request: ${request.id.substring(0, 8)}...`);
+  console.log(`   🔗 View job: https://loom.treegaze.com/job/${request.id}`);
   console.log(`   From: ${request.pubkey.substring(0, 16)}...`);
   console.log(`   Command: ${request.cmd} ${request.args.join(' ')}`);
   console.log(`   Stdin length: ${request.stdin.length} chars`);
