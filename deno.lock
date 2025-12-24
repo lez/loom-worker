@@ -15,17 +15,15 @@
     "npm:@cashu/cashu-ts@^3.0.2": "3.1.1",
     "npm:@noble/curves@^1.6.0": "1.9.7",
     "npm:@scure/bip39@^1.2.1": "1.6.0",
-    "npm:@types/node@*": "22.5.4",
     "npm:applesauce-core@^4.4.2": "4.4.2",
     "npm:applesauce-factory@^4.1.0": "4.3.0",
     "npm:applesauce-loaders@^4.1.0": "4.2.0",
     "npm:applesauce-relay@^4.4.2": "4.4.2",
     "npm:applesauce-signers@^4.1.0": "4.2.0",
     "npm:blossom-client-sdk@4.1.0": "4.1.0",
-    "npm:coco-cashu-core@rc": "1.0.0-rc.25_typescript@5.9.3",
-    "npm:coco-cashu-sqlite3@rc": "1.0.0-rc.25_coco-cashu-core@1.0.0-rc.25__typescript@5.9.3_sqlite3@5.1.7_typescript@5.9.3",
-    "npm:nostr-tools@2.10.2": "2.10.2",
-    "npm:nostr-tools@^2.7.0": "2.18.1",
+    "npm:coco-cashu-core@rc": "1.1.2-rc.35_typescript@5.9.3",
+    "npm:coco-cashu-sqlite3@rc": "1.1.2-rc.35_coco-cashu-core@1.1.2-rc.35__typescript@5.9.3_sqlite3@5.1.7_typescript@5.9.3",
+    "npm:nostr-tools@^2.7.0": "2.19.3",
     "npm:rxjs@^7.8.1": "7.8.2",
     "npm:sqlite3@^5.1.7": "5.1.7"
   },
@@ -208,12 +206,6 @@
     "@types/ms@2.1.0": {
       "integrity": "sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA=="
     },
-    "@types/node@22.5.4": {
-      "integrity": "sha512-FDuKUJQm/ju9fT/SeX/6+gBzoPzlVCzfzmGkwKvRHQVxi4BntVbyIwf6a4Xn62mrvndLiml6z/UBXIdEVjQLXg==",
-      "dependencies": [
-        "undici-types"
-      ]
-    },
     "@types/unist@3.0.3": {
       "integrity": "sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q=="
     },
@@ -253,7 +245,7 @@
         "applesauce-content",
         "applesauce-core",
         "nanoid",
-        "nostr-tools@2.18.1"
+        "nostr-tools@2.19.3"
       ]
     },
     "applesauce-loaders@4.2.0": {
@@ -331,8 +323,8 @@
     "chownr@2.0.0": {
       "integrity": "sha512-bIomtDF5KGpdogkLd9VspvFzk9KfpyyGlS8YFVZl7TGPBHL5snIOnxeshwVgPteQ9b4Eydl+pVbIyE1DcvCWgQ=="
     },
-    "coco-cashu-core@1.0.0-rc.25_typescript@5.9.3": {
-      "integrity": "sha512-VUlszLrd9FEm5vkZAmTXSSBmPMNmxu95BWwOjE6s5bPEZuBYmvlnCLn5ashBHWt1zM+lzpvnlppMx4Ts83JqaA==",
+    "coco-cashu-core@1.1.2-rc.35_typescript@5.9.3": {
+      "integrity": "sha512-unm0k9BXMbibvg9VfustPLxT27TItQDkBATquK+vXoNjGRX4nDdni344alPfqgn0ooD8sNkE4HZ6zrUnPfYITQ==",
       "dependencies": [
         "@cashu/cashu-ts@2.8.1",
         "@noble/curves@2.0.1",
@@ -341,8 +333,8 @@
         "typescript"
       ]
     },
-    "coco-cashu-sqlite3@1.0.0-rc.25_coco-cashu-core@1.0.0-rc.25__typescript@5.9.3_sqlite3@5.1.7_typescript@5.9.3": {
-      "integrity": "sha512-MefFWUJJzvU1NSeujWnWshgxqHblimGExTlKoUmdr+HVXCe1DO8vt6iwgu6SfkWkwKiI7GrXtxBmdFSdhE2icw==",
+    "coco-cashu-sqlite3@1.1.2-rc.35_coco-cashu-core@1.1.2-rc.35__typescript@5.9.3_sqlite3@5.1.7_typescript@5.9.3": {
+      "integrity": "sha512-wvQsCCcxa8/jr7KiaUsZJ8VSrUdjIuOZ1V6QcWqujGrgmdW4gvz2CWRtDbOHjCLji6JJfCQzNWy3weXGUlvmPw==",
       "dependencies": [
         "coco-cashu-core",
         "sqlite3",
@@ -707,18 +699,6 @@
     "node-addon-api@7.1.1": {
       "integrity": "sha512-5m3bsyrjFWE1xf7nz7YXdN4udnVtXK6/Yfgn5qnahL6bCkf2yKt4k3nuTKAtT4r3IG8JNR2ncsIMdZuAzJjHQQ=="
     },
-    "nostr-tools@2.10.2": {
-      "integrity": "sha512-D7QARb/3cj7zHmZxBDsksAqPeTj2wQeUNf6F2dnhWmPuFDMPZ6xn4hGU/2Dh7xC05CG1yLPdpm8NVjN4qXrxvw==",
-      "dependencies": [
-        "@noble/ciphers",
-        "@noble/curves@1.2.0",
-        "@noble/hashes@1.3.1",
-        "@scure/base@1.1.1",
-        "@scure/bip32@1.3.1",
-        "@scure/bip39@1.2.1",
-        "nostr-wasm"
-      ]
-    },
     "nostr-tools@2.17.4": {
       "integrity": "sha512-LGqpKufnmR93tOjFi4JZv1BTTVIAVfZAaAa+1gMqVfI0wNz2DnCB6UDXmjVTRrjQHMw2ykbk0EZLPzV5UeCIJw==",
       "dependencies": [
@@ -731,8 +711,8 @@
         "nostr-wasm"
       ]
     },
-    "nostr-tools@2.18.1": {
-      "integrity": "sha512-qNun7HI+IT5vPzkpIJmr5kyzUrYkmaDot1JtKtpdw7Nf7g3S2UOxdWA92i79Hbrp+0wKGNGjKPbCCQ9Pwf1djw==",
+    "nostr-tools@2.19.3": {
+      "integrity": "sha512-IJ1fcTYAfVVUbS8S/FtDopdPHCDh/34aHXnyppUzXDYGWlJMv2y1phomvOADZrMAQ6Z28iOIBEyGY256w1492Q==",
       "dependencies": [
         "@noble/ciphers",
         "@noble/curves@1.2.0",
@@ -904,9 +884,6 @@
     },
     "typescript@5.9.3": {
       "integrity": "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="
-    },
-    "undici-types@6.19.8": {
-      "integrity": "sha512-ve2KP6f/JnbPBFyobGHuerC9g1FYGn/F8n1LWTwNxCEzd6IfqTwUQcNXgEtmmQ6DlRrC1hrSrBnCZPokRrDHjw=="
     },
     "unified@11.0.5": {
       "integrity": "sha512-xKvGhPWw3k84Qjh8bI3ZeJjqnyadK+GEFtazSfZv/rKeTkTjOJho6mFqh2SM96iIcZokxiOpg78GazTSg8+KHA==",

@@ -6,6 +6,7 @@ import { BlossomService } from "./src/blossom/service.ts";
 import { ExecutionService } from "./src/execution/service.ts";
 import { WhitelistService } from "./src/whitelist/service.ts";
 import { databaseService } from "./src/database/service.ts";
+import { decryptSecrets } from "./src/utils/crypto.ts";
 import { firstValueFrom } from "rxjs";
 
 import {
@@ -94,7 +95,7 @@ function parseAdvertisedSoftware() {
 /**
  * Parse job request event (Loom subprocess format)
  */
-function parseJobRequest(event: any): JobRequest | null {
+function parseJobRequest(event: any, nostrService: NostrService): JobRequest | null {
   try {
     // Get required tags
     const workerPubkey = event.tags.find((t: string[]) => t[0] === 'p')?.[1];
@@ -113,6 +114,22 @@ function parseJobRequest(event: any): JobRequest | null {
         return acc;
       }, {});
 
+    // Get and decrypt secret tags
+    const secretTags = event.tags.filter((t: string[]) => t[0] === 'secret');
+    let secrets: Record<string, string> = {};
+    
+    if (secretTags.length > 0) {
+      try {
+        // Get worker's private key for decryption
+        const privateKey = nostrService.getPrivateKey();
+        secrets = decryptSecrets(secretTags, event.pubkey, privateKey);
+        console.log(`   🔓 Decrypted ${Object.keys(secrets).length} secret(s)`);
+      } catch (error) {
+        console.error('   ❌ Failed to decrypt secrets:', error);
+        // Continue without secrets rather than failing the entire job
+      }
+    }
+
     // Stdin data is in content (can be empty string)
     const stdin = event.content || '';
 
@@ -129,6 +146,7 @@ function parseJobRequest(event: any): JobRequest | null {
       args,
       stdin,
       env,
+      secrets,
       paymentToken,
       timestamp: event.created_at
     };
@@ -156,6 +174,7 @@ async function processJobRequest(request: JobRequest): Promise<void> {
   console.log(`   Command: ${request.cmd} ${request.args.join(' ')}`);
   console.log(`   Stdin length: ${request.stdin.length} chars`);
   console.log(`   ENV vars: ${Object.keys(request.env).length}`);
+  console.log(`   Secrets: ${Object.keys(request.secrets).length}`);
 
   // Check whitelist
   if (whitelistService.isEnabled()) {
@@ -313,13 +332,20 @@ async function executeJob(job: Job): Promise<void> {
     // Calculate max execution time from payment
     const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmount || 0);
 
+    // Merge secrets with environment variables
+    // Secrets take precedence if there's a key conflict
+    const mergedEnv = {
+      ...job.request.env,
+      ...job.request.secrets
+    };
+
     // Execute with generic backend (subprocess pattern)
     const result = await executionService.execute(
       job.id,
       job.request.cmd,
       job.request.args,
       job.request.stdin,
-      job.request.env,
+      mergedEnv,
       maxExecutionSeconds
     );
 
@@ -508,7 +534,7 @@ async function main() {
     // Subscribe to job requests
     const jobRequests$ = nostrService.subscribeToJobRequests();
     jobRequests$.subscribe(async (event) => {
-      const request = parseJobRequest(event);
+      const request = parseJobRequest(event, nostrService);
       if (request) {
         await processJobRequest(request);
       }

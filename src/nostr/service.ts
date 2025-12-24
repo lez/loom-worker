@@ -44,6 +44,7 @@ export class NostrService {
   public signer: InstanceType<typeof SimpleSigner>;
   private factory: EventFactory;
   private pubkey: string;
+  private privateKey: Uint8Array;
 
   constructor() {
     // Initialize event store and relay pool
@@ -55,13 +56,12 @@ export class NostrService {
     if (decoded.type !== 'nsec') {
       throw new Error('Invalid NOSTR_PRIVATE_KEY format. Must be nsec...');
     }
-    const privateKey = decoded.data as Uint8Array;
-    this.pubkey = getPublicKey(privateKey);
+    this.privateKey = decoded.data as Uint8Array;
+    this.pubkey = getPublicKey(this.privateKey);
 
     // Initialize signer and factory
-    this.signer = new SimpleSigner(privateKey);
+    this.signer = new SimpleSigner(this.privateKey);
     this.factory = new EventFactory({ signer: this.signer });
-
     console.log(`✅ Nostr service initialized`);
     console.log(`   Pubkey: ${this.pubkey}`);
     console.log(`   npub: ${nip19.npubEncode(this.pubkey)}`);
@@ -72,6 +72,13 @@ export class NostrService {
    */
   getSigner(): InstanceType<typeof SimpleSigner> {
     return this.signer;
+  }
+
+  /**
+   * Get private key for NIP-44 decryption
+   */
+  getPrivateKey(): Uint8Array {
+    return this.privateKey;
   }
 
   /**
