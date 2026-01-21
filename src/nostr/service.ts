@@ -45,6 +45,7 @@ export class NostrService {
   private factory: EventFactory;
   private pubkey: string;
   private privateKey: Uint8Array;
+  private lastJobStatusIds: Map<string, { id: string, timestamp: number }> = new Map();
 
   constructor() {
     // Initialize event store and relay pool
@@ -297,21 +298,86 @@ export class NostrService {
     progress?: number
   ): Promise<string> {
     const content = message || '';
+    const now = Math.floor(Date.now() / 1000);
+    
+    // Get last published event for this job
+    const lastEvent = this.lastJobStatusIds.get(jobId);
+    
+    let signed: NostrEvent | null = null;
+    let nonce = 0;
+    const maxAttempts = 1000; // Prevent infinite loop
+    
+    // If we published an event in the same second, we need to find a LOWER id
+    // to ensure this newer status update wins (NIP-01: lowest id wins on same timestamp)
+    if (lastEvent && lastEvent.timestamp === now) {
+      console.log(`   🔄 Mining for lower event ID (last: ${lastEvent.id.substring(0, 8)}...)`);
+      
+      let foundLower = false;
+      while (nonce < maxAttempts) {
+        const draft = await this.factory.build({
+          kind: KIND_JOB_STATUS,
+          content,
+          tags: [
+            ['d', jobId],
+            ['e', jobId],
+            ['status', status],
+            ['nonce', nonce.toString()], // Add nonce to change the event ID
+            ...(progress !== undefined ? [['progress', progress.toString()]] : [])
+          ]
+        });
 
-    const draft = await this.factory.build({
-      kind: KIND_JOB_STATUS,
-      content,
-      tags: [
-        ['d', jobId], // Makes it parameterized replaceable
-        ['e', jobId],
-        ['status', status],
-        ...(progress !== undefined ? [['progress', progress.toString()]] : [])
-      ]
-    });
+        const candidate = await this.factory.sign(draft);
+        
+        // Check if this ID is lower (lexically) than the last one
+        if (candidate.id < lastEvent.id) {
+          console.log(`   ✓ Found lower ID after ${nonce + 1} attempts: ${candidate.id.substring(0, 8)}...`);
+          signed = candidate;
+          foundLower = true;
+          break;
+        }
+        
+        // Keep the last attempt in case we don't find a lower one
+        signed = candidate;
+        nonce++;
+      }
+      
+      if (!foundLower) {
+        console.warn(`   ⚠️  Could not find lower ID after ${maxAttempts} attempts, using last attempt`);
+      }
+    } else {
+      // Different second or first event, no need to mine
+      const draft = await this.factory.build({
+        kind: KIND_JOB_STATUS,
+        content,
+        tags: [
+          ['d', jobId],
+          ['e', jobId],
+          ['status', status],
+          ...(progress !== undefined ? [['progress', progress.toString()]] : [])
+        ]
+      });
 
-    const signed = await this.factory.sign(draft);
+      signed = await this.factory.sign(draft);
+    }
+
+    // This should never happen, but TypeScript needs the check
+    if (!signed) {
+      throw new Error('Failed to create signed event');
+    }
+
     await this.relayPool.publish(NOSTR_RELAYS, signed);
     this.eventStore.add(signed);
+
+    // Store this event's ID and timestamp
+    this.lastJobStatusIds.set(jobId, { id: signed.id, timestamp: now });
+    
+    // Clean up after 1 second (no longer needed once timestamp changes)
+    setTimeout(() => {
+      const current = this.lastJobStatusIds.get(jobId);
+      if (current && current.timestamp === now) {
+        this.lastJobStatusIds.delete(jobId);
+      }
+    }, 1000);
 
     return signed.id;
   }

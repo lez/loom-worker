@@ -25,7 +25,7 @@ This creates executables for multiple platforms in the `build/` directory:
 ### 2. Deploy to Remote Machine
 
 ```bash
-./deploy.sh user@remote-host linux-x64 /opt/loom-worker
+./deploy.sh user@remote-host /opt/loom-worker
 ```
 
 This script will:

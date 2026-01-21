@@ -16,7 +16,7 @@ export const STATUS_TIMEOUT = 'timeout';
 // Default Relays
 export const DEFAULT_RELAYS = [
   'wss://relay.damus.io',
-  'wss://relay.nostr.band',
+  'wss://relay.primal.net',
   'wss://nos.lol'
 ];
 
