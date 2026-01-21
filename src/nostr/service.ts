@@ -298,86 +298,47 @@ export class NostrService {
     progress?: number
   ): Promise<string> {
     const content = message || '';
-    const now = Math.floor(Date.now() / 1000);
+    let now = Math.floor(Date.now() / 1000);
     
     // Get last published event for this job
     const lastEvent = this.lastJobStatusIds.get(jobId);
     
-    let signed: NostrEvent | null = null;
-    let nonce = 0;
-    const maxAttempts = 1000; // Prevent infinite loop
-    
-    // If we published an event in the same second, we need to find a LOWER id
-    // to ensure this newer status update wins (NIP-01: lowest id wins on same timestamp)
-    if (lastEvent && lastEvent.timestamp === now) {
-      console.log(`   🔄 Mining for lower event ID (last: ${lastEvent.id.substring(0, 8)}...)`);
-      
-      let foundLower = false;
-      while (nonce < maxAttempts) {
-        const draft = await this.factory.build({
-          kind: KIND_JOB_STATUS,
-          content,
-          tags: [
-            ['d', jobId],
-            ['e', jobId],
-            ['status', status],
-            ['nonce', nonce.toString()], // Add nonce to change the event ID
-            ...(progress !== undefined ? [['progress', progress.toString()]] : [])
-          ]
-        });
-
-        const candidate = await this.factory.sign(draft);
-        
-        // Check if this ID is lower (lexically) than the last one
-        if (candidate.id < lastEvent.id) {
-          console.log(`   ✓ Found lower ID after ${nonce + 1} attempts: ${candidate.id.substring(0, 8)}...`);
-          signed = candidate;
-          foundLower = true;
-          break;
-        }
-        
-        // Keep the last attempt in case we don't find a lower one
-        signed = candidate;
-        nonce++;
-      }
-      
-      if (!foundLower) {
-        console.warn(`   ⚠️  Could not find lower ID after ${maxAttempts} attempts, using last attempt`);
-      }
-    } else {
-      // Different second or first event, no need to mine
-      const draft = await this.factory.build({
-        kind: KIND_JOB_STATUS,
-        content,
-        tags: [
-          ['d', jobId],
-          ['e', jobId],
-          ['status', status],
-          ...(progress !== undefined ? [['progress', progress.toString()]] : [])
-        ]
-      });
-
-      signed = await this.factory.sign(draft);
+    // If we published an event in the same second, increment timestamp
+    // This ensures events are naturally ordered by time
+    if (lastEvent && lastEvent.timestamp >= now) {
+      now = lastEvent.timestamp + 1;
+      console.log(`   ⏰ Incrementing timestamp to ${now} (last was ${lastEvent.timestamp})`);
     }
+    
+    // Create event with potentially incremented timestamp
+    const draft = await this.factory.build({
+      kind: KIND_JOB_STATUS,
+      content,
+      tags: [
+        ['d', jobId],
+        ['e', jobId],
+        ['status', status],
+        ...(progress !== undefined ? [['progress', progress.toString()]] : [])
+      ],
+      created_at: now
+    });
+
+    const signed = await this.factory.sign(draft);
 
     // This should never happen, but TypeScript needs the check
     if (!signed) {
       throw new Error('Failed to create signed event');
     }
 
-    await this.relayPool.publish(NOSTR_RELAYS, signed);
-    this.eventStore.add(signed);
-
-    // Store this event's ID and timestamp
+    // Store this event's ID and timestamp IMMEDIATELY for mining on same-second updates
+    // This must happen before publishing to ensure subsequent calls can mine properly
     this.lastJobStatusIds.set(jobId, { id: signed.id, timestamp: now });
     
-    // Clean up after 1 second (no longer needed once timestamp changes)
-    setTimeout(() => {
-      const current = this.lastJobStatusIds.get(jobId);
-      if (current && current.timestamp === now) {
-        this.lastJobStatusIds.delete(jobId);
-      }
-    }, 1000);
+    // Publish to relays asynchronously (don't block)
+    this.relayPool.publish(NOSTR_RELAYS, signed).catch(error => {
+      console.error(`Failed to publish job status to relays:`, error);
+    });
+    this.eventStore.add(signed);
 
     return signed.id;
   }

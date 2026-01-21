@@ -183,7 +183,7 @@ async function processJobRequest(request: JobRequest): Promise<void> {
     if (!isWhitelisted) {
       console.log(`   ❌ Pubkey not whitelisted: ${request.pubkey.substring(0, 16)}...`);
       
-      nostrService.publishJobStatus(
+      await nostrService.publishJobStatus(
         request.id,
         STATUS_FAILED,
         'Pubkey not whitelisted for this worker'
@@ -219,7 +219,7 @@ async function processJobRequest(request: JobRequest): Promise<void> {
     if (maxExecutionTime < MIN_DURATION) {
       console.log(`   ❌ Insufficient payment for minimum duration`);
       
-      nostrService.publishJobStatus(
+      await nostrService.publishJobStatus(
         request.id,
         STATUS_FAILED,
         `Insufficient payment: need at least ${MIN_DURATION}s, got ${maxExecutionTime}s`
@@ -243,7 +243,7 @@ async function processJobRequest(request: JobRequest): Promise<void> {
   } catch (error) {
     console.error(`   ❌ Payment validation failed:`, error);
     
-    nostrService.publishJobStatus(
+    await nostrService.publishJobStatus(
       request.id,
       STATUS_FAILED,
       `Payment validation failed: ${error}`
@@ -267,7 +267,7 @@ async function processJobRequest(request: JobRequest): Promise<void> {
   if (currentQueueDepth >= MAX_CONCURRENT_JOBS) {
     console.log(`   ⚠️  Queue full, rejecting job`);
     
-    nostrService.publishJobStatus(
+    await nostrService.publishJobStatus(
       request.id,
       STATUS_FAILED,
       'Worker queue is full'
@@ -302,7 +302,7 @@ async function processJobRequest(request: JobRequest): Promise<void> {
   console.log(`   ✅ Job queued (${currentQueueDepth}/${MAX_CONCURRENT_JOBS})`);
 
   // Publish queued status
-  nostrService.publishJobStatus(
+  await nostrService.publishJobStatus(
     job.id,
     STATUS_QUEUED,
     'Job queued for execution'
@@ -325,7 +325,7 @@ async function executeJob(job: Job): Promise<void> {
     
     // Publish running status asynchronously (don't block execution)
     // The NostrService handles event ID mining to ensure proper ordering
-    nostrService.publishJobStatus(
+    await nostrService.publishJobStatus(
       job.id,
       STATUS_RUNNING,
       'Executing command...'
@@ -413,7 +413,7 @@ async function executeJob(job: Job): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 1000));
 
     // Publish final status
-    nostrService.publishJobStatus(
+    await nostrService.publishJobStatus(
       job.id,
       job.status,
       job.status === STATUS_COMPLETED ? `Job completed in ${job.duration}s` : `Job failed with exit code ${job.exitCode}`
@@ -472,7 +472,7 @@ async function executeJob(job: Job): Promise<void> {
     // Wait 1 second to ensure final status has a newer timestamp than "running" status
     await new Promise(resolve => setTimeout(resolve, 1000));
 
-    nostrService.publishJobStatus(
+    await nostrService.publishJobStatus(
       job.id,
       STATUS_FAILED,
       `Job execution failed: ${job.errorMessage}`
