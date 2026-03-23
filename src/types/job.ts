@@ -16,6 +16,7 @@ export interface Job {
   request: JobRequest;
   status: JobStatus;
   paidAmount?: number;
+  mintUrl?: string;
   startTime?: number;
   endTime?: number;
   duration?: number;

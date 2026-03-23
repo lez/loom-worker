@@ -4,6 +4,8 @@
 **/.vscode
 
 .env
+config.yml
+config.yaml
 
 data/
 build/

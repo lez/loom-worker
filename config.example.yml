@@ -1,0 +1,84 @@
+# Loom Worker Configuration
+# Copy to config.yml and fill in your values.
+# Environment variables override any value set here.
+# Use LOOM_CONFIG=/path/to/your.yml to load a different file.
+
+nostr:
+  private_key: nsec1...
+  relays:
+    - wss://relay.damus.io
+    - wss://relay.nostr.band
+    - wss://relay.primal.net
+    - wss://nos.lol
+
+worker:
+  name: My Loom Worker
+  description: "2vcpu, 4gb ram, 25gb nvme. Running docker, nix & act"
+  architecture: Linux/x86_64
+  max_concurrent_jobs: 3
+  min_duration: 20               # seconds — minimum billable time per job
+  max_duration: 7200             # seconds — hard cap on job runtime
+
+  # geohash: u4pruydqqvj        # optional: advertise approximate location
+
+pricing:
+  metric: second                 # billing unit, applied globally across all mints
+
+mints:
+  - url: https://mint.minibits.cash/Bitcoin
+    price: 0.1                   # sats per second; required per mint
+    payout_enabled: true
+    payout_threshold: 1000       # sats of available (non-reserved) balance before paying out
+    supports_lightning: true
+
+  # Test/dev mint — accumulate balance but never pay out
+  # - url: https://testnut.cashu.space
+  #   price: 0.05
+  #   payout_enabled: false
+  #   supports_lightning: false  # testnut doesn't support lightning melts
+
+payout:
+  # Operator receives earnings via Lightning or NIP-17 DM (pick one).
+  lightning_address: you@getalby.com
+  # operator_creq: creqA...     # Cashu payment request; if set, earnings are sent as Cashu token via NIP-17 DM
+
+  fee_wiggle_percent: 2.0        # % of payout pool reserved as buffer for lightning fees
+
+blossom:
+  servers:
+    - https://cdn.sovbit.host/
+
+whitelist:
+  enabled: true
+  event_id: naddr1...            # naddr/nevent of the NIP-51 list to use as whitelist
+
+software:
+  - name: docker
+    version: 28.2.2
+    path: /usr/bin/docker
+  - name: act
+    version: 0.2.83
+    path: /usr/local/bin/act
+  - name: nix
+    version: 2.32.4
+    path: /nix/var/nix/profiles/default/bin/nix
+  - name: ngit
+    version: 2.1.0
+    path: /home/ubuntu/.local/bin/ngit
+  - name: python
+    version: 3.11.0
+    path: /usr/bin/python3
+  - name: node
+    version: 20.10.0
+    path: /usr/bin/node
+  - name: bash
+    version: 5.1.16
+    path: /bin/bash
+  - name: nak
+    version: 0.18.1
+    path: /usr/local/go/bin/nak
+
+execution:
+  default_shell: bash
+  workspace_dir: ./workspace
+  cleanup_after_job: true

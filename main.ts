@@ -6,6 +6,7 @@ import { BlossomService } from "./src/blossom/service.ts";
 import { ExecutionService } from "./src/execution/service.ts";
 import { WhitelistService } from "./src/whitelist/service.ts";
 import { databaseService } from "./src/database/service.ts";
+import { PayoutService } from "./src/payout/service.ts";
 import { decryptSecrets } from "./src/utils/crypto.ts";
 import { firstValueFrom } from "rxjs";
 
@@ -16,9 +17,8 @@ import {
   MAX_CONCURRENT_JOBS,
   MIN_DURATION,
   MAX_DURATION,
-  PRICE,
+  MINTS,
   METRIC,
-  CASHU_MINT_URL,
   NOSTR_RELAYS,
   ADVERTISED_SOFTWARE,
   DEFAULT_SHELL,
@@ -49,6 +49,7 @@ const cashuService = new CashuService();
 await cashuService.initialize();
 const blossomService = new BlossomService(nostrService.signer);
 const executionService = new ExecutionService();
+const payoutService = new PayoutService(cashuService, nostrService, databaseService);
 
 // Initialize whitelist service
 const whitelistService = new WhitelistService(
@@ -81,6 +82,14 @@ if (WHITELIST_ENABLED) {
 // Job queue
 const jobQueue: Job[] = [];
 let currentQueueDepth = 0;
+
+/**
+ * Look up the MintConfig for a given mint URL.
+ * Falls back to the first configured mint if the URL isn't found.
+ */
+function getMintConfig(mintUrl: string) {
+  return MINTS.find(m => m.url === mintUrl) ?? MINTS[0];
+}
 
 /**
  * Parse advertised software from config
@@ -157,11 +166,10 @@ function parseJobRequest(event: any, nostrService: NostrService): JobRequest | n
 }
 
 /**
- * Calculate maximum execution time from payment
+ * Calculate maximum execution time from payment amount and the mint's price.
  */
-function calculateMaxExecutionTime(paidAmount: number): number {
-  // maxTime = paidAmount / pricePerSecond
-  return Math.floor(paidAmount / PRICE);
+function calculateMaxExecutionTime(paidAmount: number, price: number): number {
+  return Math.floor(paidAmount / price);
 }
 
 /**
@@ -208,12 +216,13 @@ async function processJobRequest(request: JobRequest): Promise<void> {
 
   // Validate and redeem payment
   let paidAmount: number;
+  let mintUrl: string;
   try {
-    paidAmount = await cashuService.redeemToken(request.paymentToken);
+    ({ amount: paidAmount, mintUrl } = await cashuService.redeemToken(request.paymentToken));
     console.log(`   💰 Payment received: ${paidAmount} sats`);
     
-    // Calculate max execution time
-    const maxExecutionTime = calculateMaxExecutionTime(paidAmount);
+    // Calculate max execution time using this mint's price
+    const maxExecutionTime = calculateMaxExecutionTime(paidAmount, getMintConfig(mintUrl).price);
     console.log(`   ⏱️  Max execution time: ${maxExecutionTime}s`);
     
     if (maxExecutionTime < MIN_DURATION) {
@@ -292,7 +301,8 @@ async function processJobRequest(request: JobRequest): Promise<void> {
     id: request.id,
     request,
     status: STATUS_QUEUED,
-    paidAmount: paidAmount
+    paidAmount,
+    mintUrl,
   };
 
   // Add to queue
@@ -333,8 +343,8 @@ async function executeJob(job: Job): Promise<void> {
       console.warn(`   ⚠️  Failed to publish running status:`, error);
     });
 
-    // Calculate max execution time from payment
-    const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmount || 0);
+    const mintConfig = getMintConfig(job.mintUrl!);
+    const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmount || 0, mintConfig.price);
 
     // Merge secrets with environment variables
     // Secrets take precedence if there's a key conflict
@@ -363,7 +373,7 @@ async function executeJob(job: Job): Promise<void> {
 
     // Calculate actual cost (charge at least MIN_DURATION)
     const billableDuration = Math.max(job.duration, MIN_DURATION);
-    const actualCost = Math.ceil(PRICE * billableDuration);
+    const actualCost = Math.ceil(mintConfig.price * billableDuration);
     console.log(`   💰 Actual cost: ${actualCost} sats for ${billableDuration}s (min: ${MIN_DURATION}s)`);
 
     // Calculate change (round down to whole number)
@@ -373,7 +383,7 @@ async function executeJob(job: Job): Promise<void> {
     let changeToken: string | undefined;
     if (changeAmount > 0) {
       try {
-        changeToken = await cashuService.createChangeToken(changeAmount);
+        changeToken = await cashuService.createChangeToken(changeAmount, job.mintUrl!);
         console.log(`   💸 Change token created: ${changeAmount} sats`);
       } catch (error) {
         console.error(`   ⚠️  Failed to create change token:`, error);
@@ -424,7 +434,7 @@ async function executeJob(job: Job): Promise<void> {
     if (job.status === STATUS_FAILED) {
       if (job.exitCode === 124) {
         // Timeout error - exit code 124 is standard for timeout
-        const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmount || 0);
+        const maxExecutionSeconds = calculateMaxExecutionTime(job.paidAmount || 0, mintConfig.price);
         errorMessage = `Job exceeded maximum execution time of ${maxExecutionSeconds}s. Insufficient payment provided - please increase payment amount to allow longer execution.`;
       } else {
         errorMessage = `Command failed with exit code ${job.exitCode}`;
@@ -455,14 +465,14 @@ async function executeJob(job: Job): Promise<void> {
 
     // Calculate change even for exception failures (round down to whole number)
     const billableDuration = Math.max(job.duration, MIN_DURATION);
-    const actualCost = Math.ceil(PRICE * billableDuration);
+    const actualCost = Math.ceil(getMintConfig(job.mintUrl!).price * billableDuration);
     const paidAmount = job.paidAmount || 0;
     const changeAmount = Math.floor(paidAmount - actualCost);
     
     let changeToken: string | undefined;
     if (changeAmount > 0) {
       try {
-        changeToken = await cashuService.createChangeToken(changeAmount);
+        changeToken = await cashuService.createChangeToken(changeAmount, job.mintUrl!);
         console.log(`   💸 Change token created for failed job: ${changeAmount} sats`);
       } catch (changeError) {
         console.error(`   ⚠️  Failed to create change token:`, changeError);
@@ -496,6 +506,11 @@ async function executeJob(job: Job): Promise<void> {
       jobQueue.splice(index, 1);
     }
     currentQueueDepth--;
+
+    // Trigger payout check after each job completes
+    payoutService.checkAndExecutePayout(jobQueue).catch(err => {
+      console.error('[payout] Error during payout check:', err);
+    });
   }
 }
 
@@ -514,9 +529,8 @@ async function advertise(): Promise<void> {
       currentQueueDepth,
       software,
       DEFAULT_SHELL,
-      PRICE,
+      MINTS,
       METRIC,
-      [CASHU_MINT_URL],
       MIN_DURATION,
       MAX_DURATION,
       GEOHASH || undefined
@@ -558,6 +572,7 @@ async function main() {
 
     // Set up periodic advertisement
     setInterval(advertise, ADVERTISEMENT_INTERVAL_MS);
+    setInterval(async () => { const b = await cashuService.getAllBalances(); console.log(`💰 Balances: ${[...b.entries()].map(([u, v]) => `${v} sats @ ${new URL(u).hostname}`).join(' | ')}`); }, 60_000);
 
     console.log(`\n✅ Loom worker is running`);
     console.log(`   Pubkey: ${nostrService.getPublicKey()}`);
@@ -565,6 +580,14 @@ async function main() {
     console.log(`   Relays: ${NOSTR_RELAYS.join(', ')}`);
     console.log(`   Max Jobs: ${MAX_CONCURRENT_JOBS}`);
     console.log(`   Whitelist: ${WHITELIST_ENABLED ? 'ENABLED' : 'DISABLED'}`);
+    const initBalances = await cashuService.getAllBalances();
+    console.log(`💰 Balances: ${[...initBalances.entries()].map(([u, v]) => `${v} sats @ ${new URL(u).hostname}`).join(' | ')}`);
+
+    // Check for payouts on startup (recover incomplete or trigger if threshold already met)
+    payoutService.checkAndExecutePayout(jobQueue).catch(err => {
+      console.error('[payout] Error during startup payout check:', err);
+    });
+
     console.log(`\n👂 Listening for job requests...\n`);
 
     // Keep process alive

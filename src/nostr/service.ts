@@ -3,9 +3,11 @@ import { setEncryptedContentEncryptionMethod } from "applesauce-core/helpers";
 import { RelayPool, onlyEvents } from "applesauce-relay";
 import { SimpleSigner } from "applesauce-signers";
 import { EventFactory } from "applesauce-factory";
+import { ActionRunner } from "applesauce-actions";
+import { SendWrappedMessage } from "applesauce-actions/actions";
 import { getPublicKey, nip19 } from "nostr-tools";
-import { Observable, merge } from "rxjs";
-import { distinct, mergeMap, take } from "rxjs/operators";
+import { Observable } from "rxjs";
+import { distinct } from "rxjs/operators";
 import {
   NOSTR_PRIVATE_KEY,
   NOSTR_RELAYS
@@ -43,6 +45,7 @@ export class NostrService {
   public relayPool: RelayPool;
   public signer: InstanceType<typeof SimpleSigner>;
   private factory: EventFactory;
+  private actions: ActionRunner;
   private pubkey: string;
   private privateKey: Uint8Array;
   private lastJobStatusIds: Map<string, { id: string, timestamp: number }> = new Map();
@@ -60,9 +63,17 @@ export class NostrService {
     this.privateKey = decoded.data as Uint8Array;
     this.pubkey = getPublicKey(this.privateKey);
 
-    // Initialize signer and factory
+    // Initialize signer, factory, and action runner
     this.signer = new SimpleSigner(this.privateKey);
     this.factory = new EventFactory({ signer: this.signer });
+    this.actions = new ActionRunner(
+      this.eventStore,
+      // @ts-ignore - applesauce-factory@4.x lacks poll/torrent vs core@5 interface; safe for SendWrappedMessage
+      this.factory,
+      (event: NostrEvent, relays?: string[]) => {
+        this.relayPool.publish(relays || NOSTR_RELAYS, event as any);
+      }
+    );
     console.log(`✅ Nostr service initialized`);
     console.log(`   Pubkey: ${this.pubkey}`);
     console.log(`   npub: ${nip19.npubEncode(this.pubkey)}`);
@@ -242,9 +253,8 @@ export class NostrService {
     currentQueueDepth: number,
     software: SoftwareInfo[],
     defaultShell: string,
-    price: number,
+    mints: Array<{ url: string; price: number }>,
     metric: string,
-    mints: string[],
     minDuration: number,
     maxDuration: number,
     geohash?: string
@@ -264,7 +274,8 @@ export class NostrService {
       // Default shell
       ['default_shell', defaultShell],
       // Pricing format: ["price", "cashu", pricePerSecond, "sat", mint]
-      ...mints.map(m => ['price', 'cashu', price.toString(), 'sat', m]),
+      // Each mint advertises its own price and metric
+      ...mints.map(m => ['price', 'cashu', m.price.toString(), 'sat', m.url]),
       ['metric', metric],
       ['min_duration', minDuration.toString()],
       ['max_duration', maxDuration.toString()]
@@ -411,5 +422,27 @@ export class NostrService {
    */
   getNpub(): string {
     return nip19.npubEncode(this.pubkey);
+  }
+
+  /**
+   * Send an encrypted NIP-17 direct message using an ephemeral signer for privacy.
+   * Publishes gift-wrapped events to the specified relays (or default relays).
+   */
+  async sendDirectMessage(recipientPubkey: string, content: string, relays?: string[]): Promise<void> {
+    const targetRelays = relays?.length ? relays : NOSTR_RELAYS;
+
+    // Ephemeral signer — random identity per message (NIP-59 privacy)
+    const ephemeralFactory = new EventFactory({ signer: new SimpleSigner() });
+    const ephemeralActions = new ActionRunner(
+      this.eventStore,
+      // @ts-ignore - applesauce-factory@4.x vs core@5 interface mismatch
+      ephemeralFactory,
+      (event: NostrEvent, eventRelays?: string[]) => {
+        this.relayPool.publish(eventRelays || targetRelays, event as any);
+      }
+    );
+
+    await ephemeralActions.run(SendWrappedMessage, recipientPubkey, content);
+    console.log(`[nostr] NIP-17 DM sent to ${recipientPubkey.substring(0, 16)}... on ${targetRelays.length} relays`);
   }
 }
