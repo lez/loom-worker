@@ -170,7 +170,7 @@ export class PayoutService {
 
     // For lightning payouts, pre-create the dev token before melting so the
     // melt doesn't consume the dev's sats (fee reserve eats into remaining balance).
-    if (operatorMethod === 'lightning' && !record.dev_token) {
+    if (operatorMethod === 'lightning' && !record.dev_token && record.dev_amount > 0) {
       const devToken = await this.cashu.createPayoutToken(record.dev_amount, record.mint_url);
       this.db.updatePayout(record.id, { dev_token: devToken });
       record = { ...record, dev_token: devToken };
@@ -266,6 +266,11 @@ export class PayoutService {
   // ---------------------------------------------------------------------------
 
   private async payDev(record: PayoutRecord, _mint: MintConfig): Promise<void> {
+    if (record.dev_amount <= 0) {
+      this.db.updatePayout(record.id, { dev_paid_at: Date.now() });
+      return;
+    }
+
     try {
       // Get or create the encoded token (persisted for retry safety)
       let devToken = record.dev_token;
