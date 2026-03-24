@@ -1,0 +1,364 @@
+name: Debian Package (deb)
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Target architecture (leave empty to build all)"
+        required: false
+        default: ""
+
+env:
+  PACKAGE_NAME: "loom-worker"
+
+jobs:
+  determine-versioning:
+    runs-on: ubuntu-latest
+    outputs:
+      package_version: ${{ steps.version.outputs.package_version }}
+      release_channel: ${{ steps.channel.outputs.release_channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Derive package version
+        id: version
+        shell: bash
+        run: |
+          : ${GITHUB_OUTPUT:=/tmp/github_output}
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "package_version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            BRANCH=$(echo "$GITHUB_REF_NAME" | sed 's|/|-|g')
+            HEIGHT=$(git rev-list --count HEAD)
+            HASH=$(git rev-parse --short HEAD)
+            echo "package_version=${BRANCH}.${HEIGHT}.${HASH}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Determine release channel
+        id: channel
+        shell: bash
+        run: |
+          : ${GITHUB_OUTPUT:=/tmp/github_output}
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG_NAME=${GITHUB_REF#refs/tags/}
+            if [[ $TAG_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha ]]; then
+              echo "release_channel=alpha" >> "$GITHUB_OUTPUT"
+            elif [[ $TAG_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta ]]; then
+              echo "release_channel=beta" >> "$GITHUB_OUTPUT"
+            elif [[ $TAG_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "release_channel=stable" >> "$GITHUB_OUTPUT"
+            else
+              echo "release_channel=dev" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "release_channel=dev" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-deb:
+    name: Build .deb (${{ matrix.deb_arch }})
+    runs-on: ubuntu-latest
+    needs: determine-versioning
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - deb_arch: amd64
+            deno_target: x86_64-unknown-linux-gnu
+            binary_name: loom-worker-linux-x64
+            sqlite3_platform: linux-x64
+          - deb_arch: arm64
+            deno_target: aarch64-unknown-linux-gnu
+            binary_name: loom-worker-linux-arm64
+            sqlite3_platform: linux-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set SOURCE_DATE_EPOCH from git
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Initialize
+        run: |
+          VERSION="${{ needs.determine-versioning.outputs.package_version }}"
+          PACKAGE_FILENAME=${{ env.PACKAGE_NAME }}_${VERSION}_${{ matrix.deb_arch }}.deb
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "PACKAGE_FILENAME=$PACKAGE_FILENAME" >> $GITHUB_ENV
+
+      - name: Install Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Install dependencies
+        working-directory: loom-worker
+        run: deno install
+
+      - name: Swap sqlite3 native binary for target arch
+        working-directory: loom-worker
+        env:
+          SQLITE3_VERSION: "5.1.7"
+          SQLITE3_NAPI: "v6"
+        run: |
+          SQLITE3_NODE=$(find node_modules -name node_sqlite3.node -print -quit)
+          if [ -z "$SQLITE3_NODE" ]; then
+            echo "node_sqlite3.node not found in node_modules"
+            exit 1
+          fi
+          echo "Found: $SQLITE3_NODE"
+          echo "Before: $(file "$SQLITE3_NODE")"
+
+          curl -sL "https://github.com/TryGhost/node-sqlite3/releases/download/v${SQLITE3_VERSION}/sqlite3-v${SQLITE3_VERSION}-napi-${SQLITE3_NAPI}-${{ matrix.sqlite3_platform }}.tar.gz" \
+            | tar xz -C "$(dirname "$(dirname "$(dirname "$SQLITE3_NODE")")")"
+
+          echo "After: $(file "$SQLITE3_NODE")"
+
+      - name: Build binary
+        working-directory: loom-worker
+        run: |
+          mkdir -p build
+          deno compile --allow-all --no-check --include config.example.yml \
+            --output "build/${{ matrix.binary_name }}" \
+            --target "${{ matrix.deno_target }}" \
+            main.ts
+
+      - name: Build .deb package
+        working-directory: loom-worker
+        run: |
+          PKG_DIR="$(mktemp -d)"
+
+          mkdir -p "$PKG_DIR/DEBIAN"
+          mkdir -p "$PKG_DIR/usr/bin"
+          mkdir -p "$PKG_DIR/etc/loom-worker"
+          mkdir -p "$PKG_DIR/usr/lib/systemd/system"
+          mkdir -p "$PKG_DIR/usr/lib/tmpfiles.d"
+          mkdir -p "$PKG_DIR/var/lib/loom-worker"
+
+          cp "build/${{ matrix.binary_name }}" "$PKG_DIR/usr/bin/loom-worker"
+          chmod 755 "$PKG_DIR/usr/bin/loom-worker"
+
+          cp config.example.yml "$PKG_DIR/etc/loom-worker/config.yml"
+          cp packaging/debian/loom-worker.service "$PKG_DIR/usr/lib/systemd/system/"
+          cp packaging/debian/loom-worker.tmpfiles "$PKG_DIR/usr/lib/tmpfiles.d/loom-worker.conf"
+
+          for script in postinst postrm prerm; do
+            cp "packaging/debian/${script}" "$PKG_DIR/DEBIAN/"
+            chmod 755 "$PKG_DIR/DEBIAN/${script}"
+          done
+
+          INSTALLED_SIZE=$(du -sk "$PKG_DIR/usr" | cut -f1)
+          cat > "$PKG_DIR/DEBIAN/control" << EOF
+          Package: ${{ env.PACKAGE_NAME }}
+          Version: ${{ env.VERSION }}
+          Architecture: ${{ matrix.deb_arch }}
+          Maintainer: Loom <loom@example.com>
+          Description: Loom Worker - Generic Compute Marketplace
+           A worker node for the Loom distributed compute marketplace,
+           communicating over the Nostr protocol.
+          Section: net
+          Priority: optional
+          Installed-Size: ${INSTALLED_SIZE}
+          EOF
+
+          cat > "$PKG_DIR/DEBIAN/conffiles" << EOF
+          /etc/loom-worker/config.yml
+          EOF
+
+          mkdir -p dist
+          dpkg-deb --build "$PKG_DIR" "dist/${{ env.PACKAGE_FILENAME }}"
+          rm -rf "$PKG_DIR"
+
+      - name: SHA-256 hash
+        working-directory: loom-worker
+        run: |
+          echo "==> Binary:"
+          sha256sum build/${{ matrix.binary_name }}
+          echo "==> Package:"
+          sha256sum dist/${{ env.PACKAGE_FILENAME }}
+
+      - name: Install nak
+        shell: bash
+        run: |
+          NAK_VERSION="0.16.2"
+          ARCH=$(uname -m)
+          case "$ARCH" in
+            x86_64|amd64) NAK_ARCH="amd64" ;;
+            aarch64|arm64) NAK_ARCH="arm64" ;;
+            *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
+          esac
+          curl -fsSL "https://github.com/fiatjaf/nak/releases/download/v${NAK_VERSION}/nak-v${NAK_VERSION}-linux-${NAK_ARCH}" \
+            -o /usr/local/bin/nak
+          chmod +x /usr/local/bin/nak
+          nak --version
+
+      - name: Install jq
+        run: |
+          if ! command -v jq &>/dev/null; then
+            sudo apt-get update && sudo apt-get install -y jq
+          fi
+
+      - name: Resolve signing key
+        id: keys
+        shell: bash
+        env:
+          SECRET_NSEC: ${{ secrets.HIVE_CI_NSEC }}
+        run: |
+          : ${GITHUB_OUTPUT:=/tmp/github_output}
+          if [ -n "${HIVE_CI_NSEC:-}" ]; then
+            echo "Using HIVE_CI_NSEC from loom job environment"
+            NSEC="$HIVE_CI_NSEC"
+          elif [ -n "$SECRET_NSEC" ]; then
+            echo "Using HIVE_CI_NSEC from repository secrets"
+            NSEC="$SECRET_NSEC"
+          else
+            echo "No nsec provided -- generating ephemeral keypair"
+            NSEC=$(nak key generate)
+          fi
+
+          PUBKEY=$(echo "$NSEC" | nak key public)
+          echo "::add-mask::$NSEC"
+          echo "nsec=$NSEC" >> "$GITHUB_OUTPUT"
+          echo "pubkey=$PUBKEY" >> "$GITHUB_OUTPUT"
+          echo "Publisher pubkey (hex): $PUBKEY"
+
+      - name: Upload artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE_FILENAME }}
+          path: loom-worker/dist/${{ env.PACKAGE_FILENAME }}
+          retention-days: 30
+
+      - name: Upload to Blossom
+        id: blossom_upload
+        shell: bash
+        env:
+          BLOSSOM_SERVER: "https://blossom.primal.net"
+          NSEC: ${{ steps.keys.outputs.nsec }}
+        run: |
+          : ${GITHUB_OUTPUT:=/tmp/github_output}
+
+          UPLOAD_RESPONSE=$(nak blossom upload \
+            --server "$BLOSSOM_SERVER" \
+            --sec "$NSEC" \
+            "loom-worker/dist/${{ env.PACKAGE_FILENAME }}" < /dev/null)
+
+          echo "Upload response:"
+          echo "$UPLOAD_RESPONSE"
+
+          FILE_HASH=$(echo "$UPLOAD_RESPONSE" | jq -r '.sha256')
+          if [ -z "$FILE_HASH" ] || [ "$FILE_HASH" = "null" ]; then
+            echo "Failed to extract hash from upload response"
+            exit 1
+          fi
+
+          EXT="${{ env.PACKAGE_FILENAME }}"
+          EXT="${EXT##*.}"
+          BLOSSOM_URL="${BLOSSOM_SERVER}/${FILE_HASH}.${EXT}"
+          echo "url=$BLOSSOM_URL" >> "$GITHUB_OUTPUT"
+          echo "hash=$FILE_HASH" >> "$GITHUB_OUTPUT"
+          echo "Uploaded to Blossom: $BLOSSOM_URL"
+
+      - name: Publish NIP-94 release event
+        id: publish
+        shell: bash
+        env:
+          RELAYS: "wss://relay.damus.io wss://nos.lol wss://nostr.mom wss://relay.primal.net"
+          NSEC: ${{ steps.keys.outputs.nsec }}
+        run: |
+          : ${GITHUB_OUTPUT:=/tmp/github_output}
+          set -e
+
+          VERSION="${{ env.VERSION }}"
+          CHANNEL="${{ needs.determine-versioning.outputs.release_channel }}"
+
+          nak event --sec "$NSEC" -k 1063 \
+            -c "Loom Worker Package: ${{ env.PACKAGE_NAME }} for ${{ matrix.deb_arch }}" \
+            --tag url="${{ steps.blossom_upload.outputs.url }}" \
+            --tag m="application/octet-stream" \
+            --tag x="${{ steps.blossom_upload.outputs.hash }}" \
+            --tag ox="${{ steps.blossom_upload.outputs.hash }}" \
+            --tag filename="${{ env.PACKAGE_FILENAME }}" \
+            --tag A="${{ matrix.deb_arch }}" \
+            --tag v="$VERSION" \
+            --tag n="${{ env.PACKAGE_NAME }}" \
+            --tag compression="none" \
+            > event.json 2> event.err
+
+          if [ ! -s event.json ]; then
+            echo "Failed to create event"
+            cat event.err 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "=== Event JSON ==="
+          cat event.json
+          echo "=================="
+
+          EVENT_ID=$(jq -r '.id' event.json)
+          if [ -z "$EVENT_ID" ] || [ "$EVENT_ID" = "null" ]; then
+            echo "Failed to extract event ID"
+            exit 1
+          fi
+
+          cat event.json | nak event $RELAYS 2>&1
+
+          echo "eventId=$EVENT_ID" >> "$GITHUB_OUTPUT"
+          echo "Published NIP-94 event: $EVENT_ID"
+
+      - name: Verify NIP-94 event on relays
+        if: ${{ steps.publish.outputs.eventId != '' }}
+        env:
+          EVENT_ID: ${{ steps.publish.outputs.eventId }}
+          RELAYS: "wss://relay.damus.io wss://nos.lol wss://nostr.mom wss://relay.primal.net"
+        run: |
+          echo "Verifying event $EVENT_ID on relays..."
+          FOUND=0
+          for relay in $RELAYS; do
+            echo "Checking $relay..."
+            RESULT=$(nak req -i "$EVENT_ID" "$relay" 2>/dev/null || echo "")
+            if [ -n "$RESULT" ]; then
+              echo "Found on $relay"
+              FOUND=1
+            else
+              echo "Not found on $relay"
+            fi
+          done
+
+          if [ $FOUND -eq 0 ]; then
+            echo "Warning: Event not found on any relay yet (may still be propagating)"
+          else
+            echo "Event verified on at least one relay"
+          fi
+
+      - name: Build Summary
+        run: |
+          echo "Build Summary for ${{ matrix.deb_arch }}:"
+          echo "  Package: ${{ env.PACKAGE_FILENAME }}"
+          echo "  Release EventId: ${{ steps.publish.outputs.eventId }}"
+          echo "  Blossom URL: ${{ steps.blossom_upload.outputs.url }}"
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: build-deb
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.deb
+          generate_release_notes: true

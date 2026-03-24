@@ -1,0 +1,23 @@
+#!/bin/sh
+# loom-worker pre-removal script for Debian/Ubuntu
+set -e
+
+case "$1" in
+    remove|purge)
+        if [ -d /run/systemd/system ]; then
+            systemctl stop loom-worker.service 2>/dev/null || true
+            systemctl disable loom-worker.service 2>/dev/null || true
+            systemctl daemon-reload
+        fi
+        ;;
+    upgrade)
+        # Stop before upgrade; postinst will restart
+        if [ -d /run/systemd/system ]; then
+            systemctl stop loom-worker.service 2>/dev/null || true
+        fi
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

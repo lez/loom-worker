@@ -1,0 +1,23 @@
+[Unit]
+Description=Loom Worker - Generic Compute Marketplace
+After=network.target
+
+[Service]
+Type=simple
+User=loom-worker
+SupplementaryGroups=loom
+WorkingDirectory=/var/lib/loom-worker
+ExecStart=/usr/bin/loom-worker
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# Security hardening
+NoNewPrivileges=true
+ProtectHome=yes
+ReadWritePaths=/var/lib/loom-worker
+ReadWritePaths=/tmp/loom
+
+[Install]
+WantedBy=multi-user.target

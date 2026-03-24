@@ -1,0 +1,45 @@
+#!/bin/sh
+# loom-worker post-install script for Debian/Ubuntu
+set -e
+
+case "$1" in
+    configure)
+        # Create shared loom group for socket IPC between worker and adapters
+        if ! getent group loom >/dev/null 2>&1; then
+            groupadd --system loom
+        fi
+
+        # Create loom-worker system user/group
+        if ! getent group loom-worker >/dev/null 2>&1; then
+            groupadd --system loom-worker
+        fi
+        if ! getent passwd loom-worker >/dev/null 2>&1; then
+            useradd --system --gid loom-worker --home-dir /var/lib/loom-worker \
+                --no-create-home --shell /usr/sbin/nologin loom-worker
+        fi
+
+        # Add loom-worker to the shared loom group
+        usermod -aG loom loom-worker 2>/dev/null || true
+
+        # Ensure data directory exists with correct ownership
+        if [ -d /run/systemd/system ]; then
+            systemd-tmpfiles --create /usr/lib/tmpfiles.d/loom-worker.conf 2>/dev/null || true
+        fi
+        chown -R loom-worker:loom-worker /var/lib/loom-worker
+
+        # Reload systemd and enable service
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+            systemctl enable loom-worker.service 2>/dev/null || true
+
+            # On upgrade, restart if it was running
+            if [ -n "$2" ]; then
+                systemctl start loom-worker.service 2>/dev/null || true
+            fi
+        fi
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

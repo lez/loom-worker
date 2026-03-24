@@ -49,6 +49,7 @@ const cashuService = new CashuService();
 await cashuService.initialize();
 const blossomService = new BlossomService(nostrService.signer);
 const executionService = new ExecutionService();
+await executionService.waitForSocket();
 const payoutService = new PayoutService(cashuService, nostrService, databaseService);
 
 // Initialize whitelist service

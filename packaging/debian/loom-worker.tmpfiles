@@ -1,0 +1,2 @@
+d /var/lib/loom-worker 0750 loom-worker loom-worker -
+d /tmp/loom 0775 root loom -

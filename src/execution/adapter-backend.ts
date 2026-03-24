@@ -55,6 +55,10 @@ export class AdapterExecutionBackend implements ExecutionBackend {
     this.socketPath = socketPath;
   }
 
+  getSocketPath(): string {
+    return this.socketPath;
+  }
+
   async isAvailable(): Promise<boolean> {
     try {
       // Try to connect to the socket

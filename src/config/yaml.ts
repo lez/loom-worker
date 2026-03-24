@@ -58,9 +58,34 @@ export interface YamlConfig {
   };
 }
 
+import { join, dirname } from "@std/path";
+
+/**
+ * Generate a default config.yml from config.example.yml.
+ * Works both in dev (import.meta.dirname) and compiled binaries (--include).
+ */
+async function generateDefaultConfig(targetPath: string): Promise<void> {
+  try {
+    // import.meta.dirname resolves to the source dir in dev,
+    // and to the embedded filesystem root in compiled binaries
+    const configDir = dirname(dirname(dirname(import.meta.url.replace("file://", ""))));
+    const examplePath = join(configDir, "config.example.yml");
+    const example = await Deno.readTextFile(examplePath);
+
+    // Ensure parent directory exists
+    const dir = dirname(targetPath);
+    try { await Deno.mkdir(dir, { recursive: true }); } catch { /* exists */ }
+    await Deno.writeTextFile(targetPath, example);
+    console.log(`📝 Generated ${targetPath} from config.example.yml — edit it with your values`);
+  } catch (err) {
+    console.warn(`⚠️  Could not generate config: ${err}`);
+  }
+}
+
 /**
  * Load and parse the YAML config file.
- * Returns an empty object if the file does not exist.
+ * If the file does not exist, generates a default from config.example.yml.
+ * Returns an empty object if neither file exists.
  * Throws on parse errors.
  */
 export async function loadYamlConfig(path: string): Promise<YamlConfig> {
@@ -71,7 +96,16 @@ export async function loadYamlConfig(path: string): Promise<YamlConfig> {
     return parsed as YamlConfig;
   } catch (err) {
     if (err instanceof Deno.errors.NotFound) {
-      return {};
+      await generateDefaultConfig(path);
+      // Try loading the newly generated file
+      try {
+        const text = await Deno.readTextFile(path);
+        const parsed = parse(text);
+        if (parsed == null || typeof parsed !== 'object') return {};
+        return parsed as YamlConfig;
+      } catch {
+        return {};
+      }
     }
     throw new Error(`Failed to parse config file ${path}: ${err}`);
   }

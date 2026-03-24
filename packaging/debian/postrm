@@ -1,0 +1,28 @@
+#!/bin/sh
+# loom-worker post-removal script for Debian/Ubuntu
+set -e
+
+case "$1" in
+    purge)
+        # Remove configuration
+        rm -rf /etc/loom-worker/
+
+        # Remove data directory
+        rm -rf /var/lib/loom-worker/
+
+        # Remove tmpfiles.d entry
+        rm -f /usr/lib/tmpfiles.d/loom-worker.conf
+
+        # Remove loom-worker system user/group
+        if getent passwd loom-worker >/dev/null 2>&1; then
+            userdel loom-worker 2>/dev/null || true
+        fi
+        if getent group loom-worker >/dev/null 2>&1; then
+            groupdel loom-worker 2>/dev/null || true
+        fi
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

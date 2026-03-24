@@ -1,4 +1,6 @@
 import { load } from "jsr:@std/dotenv";
+import { resolve } from "@std/path";
+import { nip19 } from "nostr-tools";
 import { DEFAULT_RELAYS } from "./constants.ts";
 import { loadYamlConfig, type YamlConfig } from "./yaml.ts";
 
@@ -6,10 +8,10 @@ import { loadYamlConfig, type YamlConfig } from "./yaml.ts";
 await load({ export: true });
 
 // Load YAML config file (path from env or default)
-const CONFIG_FILE = Deno.env.get('LOOM_CONFIG') ?? './config.yml';
+const CONFIG_FILE = resolve(Deno.env.get('LOOM_CONFIG') ?? './data/config.yml');
 const yamlConfig: YamlConfig = await loadYamlConfig(CONFIG_FILE);
 
-if (CONFIG_FILE !== './config.yml' || Object.keys(yamlConfig).length > 0) {
+if (Object.keys(yamlConfig).length > 0) {
   console.log(`📄 Config file: ${CONFIG_FILE}`);
 }
 
@@ -60,7 +62,26 @@ function getStringList(
 // ---------------------------------------------------------------------------
 // Nostr
 // ---------------------------------------------------------------------------
-export const NOSTR_PRIVATE_KEY = get('NOSTR_PRIVATE_KEY', yamlConfig.nostr?.private_key);
+export const NOSTR_PRIVATE_KEY = (() => {
+  const key = get('NOSTR_PRIVATE_KEY', yamlConfig.nostr?.private_key);
+
+  // Accept nsec1... bech32 format
+  if (key.startsWith('nsec1')) {
+    if (!/^nsec1[023456789acdefghjklmnpqrstuvwxyz]{58}$/.test(key)) {
+      throw new Error(`Invalid NOSTR_PRIVATE_KEY: nsec must be 63 characters (nsec1 + 58 bech32 chars). Check ${CONFIG_FILE}`);
+    }
+    return key;
+  }
+
+  // Accept 64-char hex format — convert to nsec
+  if (/^[0-9a-fA-F]{64}$/.test(key)) {
+    return nip19.nsecEncode(Uint8Array.from(key.match(/.{2}/g)!.map(b => parseInt(b, 16))));
+  }
+
+  throw new Error(
+    `Invalid NOSTR_PRIVATE_KEY: must be an nsec1... bech32 string or 64-char hex string. Check ${CONFIG_FILE}`
+  );
+})();
 export const NOSTR_RELAYS = getStringList('NOSTR_RELAYS', yamlConfig.nostr?.relays, DEFAULT_RELAYS);
 
 // ---------------------------------------------------------------------------

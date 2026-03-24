@@ -1,73 +1,59 @@
-import { ExecutionBackend, ExecutionResult } from "./interface.ts";
-import { ShellExecutionBackend } from "./shell-backend.ts";
+import { ExecutionResult } from "./interface.ts";
 import { AdapterExecutionBackend } from "./adapter-backend.ts";
 
-export class ExecutionService {
-  private backend: ExecutionBackend;
+const DEFAULT_SOCKET_PATH = "/tmp/loom/adapter.sock";
 
-  constructor(backend?: ExecutionBackend) {
-    if (backend) {
-      this.backend = backend;
-    } else {
-      // Auto-detect adapter or fall back to shell
-      this.backend = this.detectBackend();
-    }
+export class ExecutionService {
+  private backend: AdapterExecutionBackend;
+
+  constructor() {
+    const adapterConfig = Deno.env.get("EXECUTION_ADAPTER");
+    const socketPath = adapterConfig?.startsWith("unix://")
+      ? adapterConfig.replace("unix://", "")
+      : DEFAULT_SOCKET_PATH;
+
+    this.backend = new AdapterExecutionBackend(socketPath);
   }
 
   /**
-   * Auto-detect execution backend:
-   * 1. Check EXECUTION_ADAPTER env var (explicit config)
-   * 2. Check for socket at /tmp/loom-adapter.sock (auto-detect)
-   * 3. Fall back to shell execution
+   * Wait for the adapter socket to become available.
+   * Logs every second until the socket is detected.
    */
-  private detectBackend(): ExecutionBackend {
-    // Check explicit config first
-    const adapterConfig = Deno.env.get("EXECUTION_ADAPTER");
-    if (adapterConfig) {
-      if (adapterConfig.startsWith("unix://")) {
-        const socketPath = adapterConfig.replace("unix://", "");
-        console.log(`   🔌 Using adapter at ${socketPath}`);
-        return new AdapterExecutionBackend(socketPath);
+  async waitForSocket(): Promise<void> {
+    const socketPath = this.backend.getSocketPath();
+    let permWarned = false;
+    while (true) {
+      try {
+        const stat = Deno.statSync(socketPath);
+        // Verify we can actually connect to the socket
+        try {
+          const conn = await Deno.connect({ path: socketPath, transport: "unix" });
+          conn.close();
+          console.log(`   🔌 Adapter socket found: ${socketPath}`);
+          return;
+        } catch (e) {
+          if (e instanceof Deno.errors.PermissionDenied) {
+            if (!permWarned) {
+              const uid = Deno.uid();
+              const gids = new Deno.Command("id", { args: ["-Gn"] });
+              const groups = new TextDecoder().decode((await gids.output()).stdout).trim();
+              console.error(`   ❌ Permission denied on ${socketPath} (uid=${uid}, groups=${groups})`);
+              console.error(`      Ensure this user is in the 'loom' group: sudo usermod -aG loom $(whoami)`);
+              permWarned = true;
+            }
+            await new Promise(resolve => setTimeout(resolve, 5000));
+          } else {
+            // Socket exists but adapter may not be ready yet (connection refused)
+            await new Promise(resolve => setTimeout(resolve, 1000));
+          }
+        }
+      } catch {
+        console.log(`   ⏳ Waiting for adapter socket at ${socketPath}...`);
+        await new Promise(resolve => setTimeout(resolve, 1000));
       }
     }
-
-    // Auto-detect socket at default location
-    const defaultSocketPath = "/tmp/loom-adapter.sock";
-    try {
-      // Check if socket file exists (Unix sockets show up as files in stat)
-      Deno.statSync(defaultSocketPath);
-      // If stat succeeds, the socket exists
-      console.log(`   🔌 Auto-detected adapter at ${defaultSocketPath}`);
-      return new AdapterExecutionBackend(defaultSocketPath);
-    } catch {
-      // Socket doesn't exist, fall through to shell
-    }
-
-    // Default to shell execution
-    console.log(`   🐚 Using built-in shell execution`);
-    return new ShellExecutionBackend();
   }
 
-  /**
-   * Set a custom execution backend
-   * This allows operators to plug in their own execution logic
-   * (e.g., Docker containers, VMs, Kubernetes pods, etc.)
-   */
-  setBackend(backend: ExecutionBackend): void {
-    this.backend = backend;
-  }
-
-  /**
-   * Get the current backend
-   */
-  getBackend(): ExecutionBackend {
-    return this.backend;
-  }
-
-  /**
-   * Execute a job with the configured backend
-   * Follows the subprocess pattern: cmd + args + stdin + env
-   */
   async execute(
     identifier: string,
     cmd: string,
@@ -80,12 +66,5 @@ export class ExecutionService {
     console.log(`   📝 Command: ${cmd} ${args.join(' ')}`);
     console.log(`   ⏱️  Max execution time: ${maxExecutionSeconds}s (based on payment)`);
     return await this.backend.execute(identifier, cmd, args, stdin, env, maxExecutionSeconds);
-  }
-
-  /**
-   * Check if the backend is available
-   */
-  async isAvailable(): Promise<boolean> {
-    return await this.backend.isAvailable();
   }
 }
