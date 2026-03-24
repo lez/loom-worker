@@ -33,7 +33,7 @@ jobs:
             BRANCH=$(echo "$GITHUB_REF_NAME" | sed 's|/|-|g')
             HEIGHT=$(git rev-list --count HEAD)
             HASH=$(git rev-parse --short HEAD)
-            echo "package_version=${BRANCH}.${HEIGHT}.${HASH}" >> "$GITHUB_OUTPUT"
+            echo "package_version=0.0.0~${BRANCH}.${HEIGHT}.${HASH}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Determine release channel
@@ -95,30 +95,36 @@ jobs:
           deno-version: v2.x
 
       - name: Install dependencies
-        working-directory: loom-worker
+
         run: deno install
 
       - name: Swap sqlite3 native binary for target arch
-        working-directory: loom-worker
+
         env:
           SQLITE3_VERSION: "5.1.7"
           SQLITE3_NAPI: "v6"
         run: |
-          SQLITE3_NODE=$(find node_modules -name node_sqlite3.node -print -quit)
-          if [ -z "$SQLITE3_NODE" ]; then
-            echo "node_sqlite3.node not found in node_modules"
+          # prebuild-install may not have run during deno install — trigger it manually
+          SQLITE3_DIR=$(find node_modules -path "*/sqlite3/package.json" -print -quit 2>/dev/null | xargs dirname 2>/dev/null || true)
+          if [ -z "$SQLITE3_DIR" ]; then
+            echo "sqlite3 package not found in node_modules"
             exit 1
           fi
-          echo "Found: $SQLITE3_NODE"
-          echo "Before: $(file "$SQLITE3_NODE")"
 
+          # Create the target directory and download the prebuilt binary directly
+          mkdir -p "$SQLITE3_DIR/build/Release"
           curl -sL "https://github.com/TryGhost/node-sqlite3/releases/download/v${SQLITE3_VERSION}/sqlite3-v${SQLITE3_VERSION}-napi-${SQLITE3_NAPI}-${{ matrix.sqlite3_platform }}.tar.gz" \
-            | tar xz -C "$(dirname "$(dirname "$(dirname "$SQLITE3_NODE")")")"
+            | tar xz -C "$SQLITE3_DIR"
 
-          echo "After: $(file "$SQLITE3_NODE")"
+          SQLITE3_NODE="$SQLITE3_DIR/build/Release/node_sqlite3.node"
+          if [ ! -f "$SQLITE3_NODE" ]; then
+            echo "Failed to download prebuilt node_sqlite3.node"
+            exit 1
+          fi
+          echo "Installed: $SQLITE3_NODE ($(file "$SQLITE3_NODE"))"
 
       - name: Build binary
-        working-directory: loom-worker
+
         run: |
           mkdir -p build
           deno compile --allow-all --no-check --include config.example.yml \
@@ -127,7 +133,7 @@ jobs:
             main.ts
 
       - name: Build .deb package
-        working-directory: loom-worker
+
         run: |
           PKG_DIR="$(mktemp -d)"
 
@@ -163,17 +169,19 @@ jobs:
           Priority: optional
           Installed-Size: ${INSTALLED_SIZE}
           EOF
+          sed -i 's/^          //' "$PKG_DIR/DEBIAN/control"
 
           cat > "$PKG_DIR/DEBIAN/conffiles" << EOF
           /etc/loom-worker/config.yml
           EOF
+          sed -i 's/^          //' "$PKG_DIR/DEBIAN/conffiles"
 
           mkdir -p dist
           dpkg-deb --build "$PKG_DIR" "dist/${{ env.PACKAGE_FILENAME }}"
           rm -rf "$PKG_DIR"
 
       - name: SHA-256 hash
-        working-directory: loom-worker
+
         run: |
           echo "==> Binary:"
           sha256sum build/${{ matrix.binary_name }}
@@ -230,7 +238,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PACKAGE_FILENAME }}
-          path: loom-worker/dist/${{ env.PACKAGE_FILENAME }}
+          path: dist/${{ env.PACKAGE_FILENAME }}
           retention-days: 30
 
       - name: Upload to Blossom
@@ -245,7 +253,7 @@ jobs:
           UPLOAD_RESPONSE=$(nak blossom upload \
             --server "$BLOSSOM_SERVER" \
             --sec "$NSEC" \
-            "loom-worker/dist/${{ env.PACKAGE_FILENAME }}" < /dev/null)
+            "dist/${{ env.PACKAGE_FILENAME }}" < /dev/null)
 
           echo "Upload response:"
           echo "$UPLOAD_RESPONSE"
