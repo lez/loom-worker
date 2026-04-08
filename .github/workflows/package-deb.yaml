@@ -68,11 +68,9 @@ jobs:
           - deb_arch: amd64
             deno_target: x86_64-unknown-linux-gnu
             binary_name: loom-worker-linux-x64
-            sqlite3_platform: linux-x64
           - deb_arch: arm64
             deno_target: aarch64-unknown-linux-gnu
             binary_name: loom-worker-linux-arm64
-            sqlite3_platform: linux-arm64
 
     steps:
       - uses: actions/checkout@v4
@@ -97,31 +95,6 @@ jobs:
       - name: Install dependencies
 
         run: deno install
-
-      - name: Swap sqlite3 native binary for target arch
-
-        env:
-          SQLITE3_VERSION: "5.1.7"
-          SQLITE3_NAPI: "v6"
-        run: |
-          # prebuild-install may not have run during deno install — trigger it manually
-          SQLITE3_DIR=$(find node_modules -path "*/sqlite3/package.json" -print -quit 2>/dev/null | xargs dirname 2>/dev/null || true)
-          if [ -z "$SQLITE3_DIR" ]; then
-            echo "sqlite3 package not found in node_modules"
-            exit 1
-          fi
-
-          # Create the target directory and download the prebuilt binary directly
-          mkdir -p "$SQLITE3_DIR/build/Release"
-          curl -sL "https://github.com/TryGhost/node-sqlite3/releases/download/v${SQLITE3_VERSION}/sqlite3-v${SQLITE3_VERSION}-napi-${SQLITE3_NAPI}-${{ matrix.sqlite3_platform }}.tar.gz" \
-            | tar xz -C "$SQLITE3_DIR"
-
-          SQLITE3_NODE="$SQLITE3_DIR/build/Release/node_sqlite3.node"
-          if [ ! -f "$SQLITE3_NODE" ]; then
-            echo "Failed to download prebuilt node_sqlite3.node"
-            exit 1
-          fi
-          echo "Installed: $SQLITE3_NODE ($(file "$SQLITE3_NODE"))"
 
       - name: Build binary
 

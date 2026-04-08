@@ -1,14 +1,12 @@
 import { Manager, initializeCoco, ConsoleLogger, getEncodedToken, getDecodedToken } from "coco-cashu-core";
 import { SqliteRepositories } from "coco-cashu-sqlite3";
 import type { MeltQuoteResponse } from "@cashu/cashu-ts";
-import sqlite3 from "sqlite3";
+import { DenoSqliteAdapter } from "./sqlite-adapter.ts";
 import * as bip39 from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english";
 import { getPublicKey, nip19 } from "nostr-tools";
 import { MINTS, NOSTR_PRIVATE_KEY, type MintConfig } from "../config/env.ts";
 import { databaseService } from "../database/service.ts";
-
-const { Database } = sqlite3;
 
 function hexToBytes(hex: string): Uint8Array {
   hex = hex.replace(/\s/g, '');
@@ -33,7 +31,7 @@ export class CashuService {
     const mnemonic = await this.getOrCreateMnemonic();
     const seedGetter = async () => bip39.mnemonicToSeedSync(mnemonic);
 
-    this.cocoDb = new Database('./data/coco-wallet.db');
+    this.cocoDb = new DenoSqliteAdapter('./data/coco-wallet.db');
 
     const repo = new SqliteRepositories({ database: this.cocoDb });
     await repo.init();

@@ -15,8 +15,8 @@ cd "${PROJECT_ROOT}"
 
 ARCH="${1:-amd64}"
 case "${ARCH}" in
-    amd64)  TARGET="x86_64-unknown-linux-gnu"  ; BINARY="loom-worker-linux-x64"   ; SQLITE3_PLATFORM="linux-x64"   ;;
-    arm64)  TARGET="aarch64-unknown-linux-gnu"  ; BINARY="loom-worker-linux-arm64" ; SQLITE3_PLATFORM="linux-arm64" ;;
+    amd64)  TARGET="x86_64-unknown-linux-gnu"  ; BINARY="loom-worker-linux-x64"   ;;
+    arm64)  TARGET="aarch64-unknown-linux-gnu"  ; BINARY="loom-worker-linux-arm64" ;;
     *) echo "Unsupported arch: ${ARCH}. Use amd64 or arm64." >&2; exit 1 ;;
 esac
 
@@ -24,25 +24,6 @@ esac
 VERSION=$(grep -oP '"version"\s*:\s*"\K[^"]+' deno.json 2>/dev/null || echo "0.1.0")
 
 echo "Building loom-worker ${VERSION} for ${ARCH} (${TARGET})..."
-
-# Swap sqlite3 native binary for target arch
-SQLITE3_VERSION="5.1.7"
-SQLITE3_NAPI="v6"
-SQLITE3_NODE=$(find node_modules -name node_sqlite3.node -print -quit 2>/dev/null)
-
-if [ -n "${SQLITE3_NODE}" ]; then
-    CURRENT_ARCH=$(file "${SQLITE3_NODE}")
-    echo "Swapping sqlite3 native binary for ${SQLITE3_PLATFORM}..."
-    echo "  Before: ${CURRENT_ARCH}"
-
-    EXTRACT_DIR=$(dirname "$(dirname "$(dirname "${SQLITE3_NODE}")")")
-    curl -sL "https://github.com/TryGhost/node-sqlite3/releases/download/v${SQLITE3_VERSION}/sqlite3-v${SQLITE3_VERSION}-napi-${SQLITE3_NAPI}-${SQLITE3_PLATFORM}.tar.gz" \
-        | tar xz -C "${EXTRACT_DIR}"
-
-    echo "  After:  $(file "${SQLITE3_NODE}")"
-else
-    echo "Warning: node_sqlite3.node not found, skipping native binary swap"
-fi
 
 # Build the binary
 mkdir -p build

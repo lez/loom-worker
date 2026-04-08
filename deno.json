@@ -25,7 +25,6 @@
     "coco-cashu-core": "npm:coco-cashu-core@rc",
     "coco-cashu-sqlite3": "npm:coco-cashu-sqlite3@rc",
     "@scure/bip39": "npm:@scure/bip39@^1.2.1",
-    "sqlite3": "npm:sqlite3@^5.1.7",
     "blossom-client-sdk": "npm:blossom-client-sdk@4.1.0",
     "rxjs": "npm:rxjs@^7.8.1",
     "nostr-tools": "npm:nostr-tools@^2.7.0",
