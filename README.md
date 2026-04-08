@@ -10,149 +10,156 @@ A Deno-based worker implementation for the Loom protocol - a decentralized gener
 
 Loom Worker enables you to offer compute resources and earn sats by executing commands for clients over the Nostr network. It features:
 
-- **Pluggable Execution Backends**: Shell, Docker, VMs, or custom implementations
-- **Cashu Payment Integration**: Automatic payment validation and change generation
+- **Pluggable Execution Backends**: External adapters via Unix domain socket (Docker, VMs, shell, or custom)
+- **Cashu Payment Integration**: Multi-mint support with per-mint pricing and automatic change
+- **Automatic Payouts**: Operator earnings via Lightning or Cashu NIP-17 DMs
 - **Blossom File Storage**: Decentralized stdout/stderr storage
 - **Real-time Status Updates**: Live job progress via Nostr events
 - **Access Control**: Optional NIP-51 whitelist support
 - **Resource Management**: Concurrent job execution with queue management
-
-## Motivation
-
-Traditional compute platforms require centralized infrastructure and complex billing systems. Loom Worker provides a simple way to monetize spare compute capacity while maintaining full control over:
-
-- Who can use your worker
-- How much you charge
-- Where jobs are executed
 
 ## Quick Start
 
 ### Prerequisites
 
 - [Deno](https://deno.land/) 2.x or later
-- A Nostr keypair (nsec format)
-- A Cashu mint URL
-- A Blossom server for file uploads
+- A Nostr keypair (nsec or hex format)
+- One or more Cashu mint URLs
+- An execution adapter (see [Execution Adapters](#execution-adapters))
 
 ### Installation
 
 ```bash
-# Clone the repository
 git clone https://github.com/loomprotocol/loom-worker
 cd loom-worker
 
-# Copy environment template
-cp .env.example .env
+# Copy configuration template
+cp config.example.yml data/config.yml
 
 # Edit configuration
-nano .env
+nano data/config.yml
 ```
 
 ### Configuration
 
-Edit `.env` with your settings:
+Loom Worker uses a YAML config file. By default it loads `./data/config.yml`, or set `LOOM_CONFIG=/path/to/your.yml` to use a different file. Environment variables override any YAML value.
 
-```bash
-# Nostr Configuration
-NOSTR_PRIVATE_KEY=nsec1...
-NOSTR_RELAYS=wss://relay.damus.io,wss://relay.nostr.band
+```yaml
+nostr:
+  private_key: nsec1...
+  relays:
+    - wss://relay.damus.io
+    - wss://relay.nostr.band
+    - wss://relay.primal.net
+    - wss://nos.lol
 
-# Cashu Configuration
-CASHU_MINT_URL=https://mint.example.com
+worker:
+  name: My Loom Worker
+  description: "2vcpu, 4gb ram, 25gb nvme. Running docker, nix & act"
+  architecture: Linux/x86_64
+  max_concurrent_jobs: 3
+  min_duration: 20               # seconds — minimum billable time per job
+  max_duration: 7200             # seconds — hard cap on job runtime
+  # geohash: u4pruydqqvj        # optional: advertise approximate location
 
-# Blossom Configuration
-BLOSSOM_SERVER_URL=https://blossom.example.com
-BLOSSOM_AUTH_KEY=your_auth_key
+pricing:
+  metric: second                 # billing unit, applied globally
 
-# Worker Configuration
-MAX_CONCURRENT_JOBS=3
-MIN_JOB_DURATION=10
-MAX_JOB_DURATION=3600
-PRICE_PER_SECOND=10
-PRICE_UNIT=sat
+mints:
+  - url: https://mint.minibits.cash/Bitcoin
+    price: 0.1                   # sats per second
+    payout_enabled: true
+    payout_threshold: 1000       # sats before auto-payout triggers
+    supports_lightning: true
 
-# Optional: Whitelist (NIP-51 list naddr)
-WHITELIST=naddr1...
+payout:
+  lightning_address: you@getalby.com
+  # operator_creq: creqA...     # alternative: receive earnings as Cashu via NIP-17 DM
+  fee_wiggle_percent: 2.0        # % reserved as buffer for lightning fees
+
+blossom:
+  servers:
+    - https://cdn.sovbit.host/
+
+whitelist:
+  enabled: true
+  event_id: naddr1...            # naddr/nevent of the NIP-51 list
+
+software:
+  - name: docker
+    version: 28.2.2
+    path: /usr/bin/docker
+  - name: bash
+    version: 5.1.16
+    path: /bin/bash
+
+execution:
+  default_shell: bash
+  workspace_dir: ./workspace
+  cleanup_after_job: true
 ```
+
+See `config.example.yml` for a fully commented template.
 
 ### Running
 
 ```bash
-# Run with all permissions
-deno run --allow-all main.ts
-
-# Or use the task
+# Run directly
 deno task start
-```
 
-### Optional: Geohash Location
-
-```bash
-GEOHASH=9q8yyk8yurvw  # San Francisco
+# Development mode (auto-reload)
+deno task dev
 ```
 
 ## Architecture
 
-### Execution Backends
+### Execution Adapters
 
-Loom uses pluggable execution backends. The default is shell execution, but operators can implement custom backends:
+Loom Worker delegates job execution to an external adapter process via Unix domain socket (`/tmp/loom/adapter.sock` by default). This decouples the worker from any specific runtime — the adapter handles the actual execution in Docker, a VM, nix shell, or anything else.
 
-```typescript
-import { ExecutionBackend, ExecutionResult } from "./src/execution/interface.ts";
+The adapter protocol uses line-delimited JSON:
 
-class DockerBackend implements ExecutionBackend {
-  async execute(stdin: string, env: Record<string, string>, maxSeconds: number): Promise<ExecutionResult> {
-    // Your Docker execution logic
-  }
-  
-  async isAvailable(): Promise<boolean> {
-    // Check if Docker is available
-  }
-  
-  getName(): string {
-    return "docker";
-  }
-}
+1. Worker sends an `execute` message with `identifier`, `cmd`, `args`, `stdin`, and `env`
+2. Adapter streams back `started`, `stdout`, `stderr`, and `completed` (or `error`) messages
 
-// Use custom backend
-const executionService = new ExecutionService(new DockerBackend());
-```
+Set `EXECUTION_ADAPTER=unix:///path/to/socket` to use a custom socket path.
+
+See `docs/execution_adapters.md` for the full protocol specification.
 
 ### Job Flow
 
-1. **Advertisement**: Worker publishes capabilities (software, pricing, location)
-2. **Job Request**: Customer submits stdin command with ENV variables and payment
-3. **Validation**: Worker checks whitelist and validates payment
-4. **Execution**: Command runs with configured backend
-5. **Result**: Stdout/stderr uploaded to Blossom, change token returned
+1. **Advertisement**: Worker publishes capabilities (software, pricing, location) as a kind 5001 event
+2. **Job Request**: Customer submits a kind 5100 event with command, ENV variables, and Cashu payment
+3. **Validation**: Worker checks whitelist and redeems payment token
+4. **Execution**: Command sent to execution adapter via Unix socket
+5. **Result**: Stdout/stderr uploaded to Blossom, change token returned in kind 5101 result event
 
 ### Payment Model
 
 - **Prepayment**: Customer pays upfront based on estimated execution time
-- **Time-based**: `cost = price_per_second * execution_time`
+- **Per-mint pricing**: Each mint has its own `price` (sats per metric unit)
+- **Time-based billing**: `cost = price × execution_time`
 - **Change**: Unused payment returned as Cashu token
-- **No Timeout**: Payment determines max execution time, no artificial limits
+- **Auto-payout**: When a mint balance exceeds `payout_threshold`, earnings are sent to the operator via Lightning or Cashu NIP-17 DM
 
 ## Event Kinds
 
-- **10100**: Worker Advertisement (Replaceable)
-- **5100**: Job Request (Regular)
-- **30100**: Job Status Update (Parameterized Replaceable)
-- **5101**: Job Result (Regular)
-- **5102**: Job Cancellation Request (Regular)
+- **5001**: Worker Advertisement
+- **5100**: Job Request
+- **5101**: Job Result / Cancellation
 
 ## Security
 
 ### Whitelist
 
-- **Enabled by default** for security
-- Uses NIP-51 lists for easy management
+- Enabled by default
+- Uses NIP-51 lists for access control
 - Real-time updates via Nostr subscription
 - Only whitelisted pubkeys can submit jobs
 
 ### Payment Validation
 
-- Cashu tokens validated before execution
+- Cashu tokens redeemed before execution
 - Insufficient payments rejected immediately
 - Change calculated and returned automatically
 
@@ -162,59 +169,37 @@ const executionService = new ExecutionService(new DockerBackend());
 - Minimum/maximum duration limits
 - Queue depth monitoring
 
-## Monitoring
-
-Worker logs include:
-- Job requests and validations
-- Execution progress and results
-- Payment processing
-- Whitelist updates
-- Advertisement publishing
-
-## Troubleshooting
-
-### Worker Won't Start
-
-- Check `NOSTR_PRIVATE_KEY` format (must be nsec...)
-- Verify `CASHU_MINT_URL` is accessible
-- If whitelist enabled, ensure `WHITELIST_EVENT_ID` is provided
-
-### Jobs Being Rejected
-
-- Check whitelist configuration
-- Verify customer pubkey is in whitelist
-- Check payment amount meets minimum duration
-
-### Execution Failures
-
-- Verify advertised software is actually installed
-- Check software paths in `ADVERTISED_SOFTWARE`
-- Ensure default shell is available
-
 ## Development
 
 ### Project Structure
 
 ```
 loom-worker/
-├── main.ts                 # Main worker entry point
+├── main.ts                 # Worker entry point
+├── config.example.yml      # Configuration template
 ├── src/
-│   ├── config/            # Configuration
+│   ├── config/            # YAML + env configuration loader
 │   ├── types/             # TypeScript types
-│   ├── execution/         # Execution backends
+│   ├── execution/         # Execution adapter client
 │   ├── nostr/             # Nostr service
-│   ├── cashu/             # Cashu wallet
+│   ├── cashu/             # Cashu wallet + SQLite adapter
 │   ├── blossom/           # File storage
-│   └── whitelist/         # Access control
+│   ├── payout/            # Lightning & Cashu payout system
+│   ├── database/          # SQLite persistence
+│   ├── whitelist/         # Access control
+│   └── utils/             # Shared utilities
+├── docs/                  # Protocol specs and design docs
 └── deno.json              # Deno configuration
 ```
 
-### Adding Custom Backends
+### Writing a Custom Execution Adapter
 
-1. Implement `ExecutionBackend` interface
-2. Create backend class in `src/execution/`
-3. Update `main.ts` to use custom backend
-4. Test with various commands
+1. Listen on a Unix domain socket
+2. Accept connections and read line-delimited JSON messages
+3. Execute the requested command and stream stdout/stderr back
+4. Send a `completed` or `error` message when done
+
+See `docs/execution_adapters.md` for the message format and protocol details.
 
 ## License
 
