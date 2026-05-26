@@ -49,7 +49,6 @@ nostr:
   private_key: nsec1...
   relays:
     - wss://relay.damus.io
-    - wss://relay.nostr.band
     - wss://relay.primal.net
     - wss://nos.lol
 
