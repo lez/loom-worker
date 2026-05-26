@@ -2,6 +2,7 @@
 .roo/
 
 **/.vscode
+*.sw[op]
 
 .env
 config.yml
@@ -11,3 +12,5 @@ deploy/
 data/
 build/
 node_modules/
+
+AGENTS.md
