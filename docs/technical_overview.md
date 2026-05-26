@@ -83,6 +83,8 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
    - `S` tags for each software (name, version, path)
    - `price` tags for each supported mint
    - `metric` tag (billing unit)
+   - `whitelist_event` a reference to the whitelisted user list
+   - `whitelist_free_service` to signal that whitelisted users can use the worker free of charge
    - Queue depth and capacity
 4. Re-publishes advertisement periodically (every 5 minutes)
 
@@ -91,11 +93,11 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
 1. Subscribe to Kind 5100 job request events
 2. Parse job request:
    - Extract `cmd`, `args`, `env` tags
-   - Extract `payment` token
+   - Extract `payment` token (optional)
    - Extract stdin from content field
 3. Validate whitelist (if enabled)
-4. Redeem Cashu payment token
-5. Calculate max execution time from payment amount
+4. Redeem Cashu payment token (unless service is free)
+5. Calculate max execution time from payment amount, or use `MAX_DURATION` in free-service mode
 6. Add job to queue
 7. Publish "queued" status (Kind 30100)
 8. Execute command with timeout:
@@ -103,7 +105,7 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
    - Capture stdout/stderr
    - Monitor execution time
 9. Upload logs to Blossom
-10. Calculate actual cost and create change token
+10. Calculate actual cost and create change token when applicable
 11. Publish "completed/failed" status (Kind 30100)
 12. Publish result event (Kind 5101) with:
     - Exit code, duration
@@ -122,6 +124,8 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
 7. Create change token if change > 0
 8. Include change token in result event
 
+When `WHITELIST_FREE_SERVICE` is true, payment configuration is ignored. The worker does not require a payment token, does not redeem Cashu tokens, skips payout checks, and omits `price` and `metric` advertisement tags.
+
 ## Configuration
 
 Environment variables control worker behavior:
@@ -132,7 +136,7 @@ Environment variables control worker behavior:
 - **Software** - `ADVERTISED_SOFTWARE` (comma-separated list)
 - **Payment** - `CASHU_MINT_URL` for payment handling
 - **Network** - `NOSTR_RELAYS` for relay connections
-- **Access Control** - `WHITELIST_ENABLED`, `WHITELIST_EVENT_ID`
+- **Access Control** - `WHITELIST_ENABLED`, `WHITELIST_EVENT_ID`, `WHITELIST_FREE_SERVICE`
 
 ## Event Kinds Used
 

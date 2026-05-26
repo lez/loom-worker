@@ -61,6 +61,11 @@ worker:
   max_duration: 7200             # seconds — hard cap on job runtime
   # geohash: u4pruydqqvj        # optional: advertise approximate location
 
+whitelist:
+  enabled: true
+  event_id: naddr1...            # naddr/nevent of the NIP-51 list
+  free_service: false            # whether to run jobs free of charge for whitelisted users. If true, `pricing`, `mints`, and `payout` sections are ignored.
+
 pricing:
   metric: second                 # billing unit, applied globally
 
@@ -79,10 +84,6 @@ payout:
 blossom:
   servers:
     - https://cdn.sovbit.host/
-
-whitelist:
-  enabled: true
-  event_id: naddr1...            # naddr/nevent of the NIP-51 list
 
 software:
   - name: docker
@@ -127,7 +128,7 @@ See `docs/execution_adapters.md` for the full protocol specification.
 
 ### Job Flow
 
-1. **Advertisement**: Worker publishes capabilities (software, pricing, location) as a kind 5001 event
+1. **Advertisement**: Worker publishes capabilities (software, pricing, location, whitelist policy) as a kind 10100 event
 2. **Job Request**: Customer submits a kind 5100 event with command, ENV variables, and Cashu payment
 3. **Validation**: Worker checks whitelist and redeems payment token
 4. **Execution**: Command sent to execution adapter via Unix socket
@@ -143,9 +144,14 @@ See `docs/execution_adapters.md` for the full protocol specification.
 
 ## Event Kinds
 
-- **5001**: Worker Advertisement
+- **10100**: Worker Advertisement
 - **5100**: Job Request
 - **5101**: Job Result / Cancellation
+
+## Free or paid workers
+
+- Use `whitelist.free_service` to enable payment-free mode.
+- Configuration values related to payment can be omitted if free service is enabled.
 
 ## Security
 
@@ -153,6 +159,7 @@ See `docs/execution_adapters.md` for the full protocol specification.
 
 - Enabled by default
 - Uses NIP-51 lists for access control
+- Whitelist is part of the advertisement event; clients can discover the whitelisted users and whether they can run jobs without payment
 - Real-time updates via Nostr subscription
 - Only whitelisted pubkeys can submit jobs
 

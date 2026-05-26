@@ -23,6 +23,7 @@ worker:
 pricing:
   metric: second                 # billing unit, applied globally across all mints
 
+# Note: if you want to run a free worker for a community, see whitelist.free_service config option.
 mints:
   - url: https://mint.minibits.cash/Bitcoin
     price: 0.1                   # sats per second; required per mint
@@ -50,6 +51,7 @@ blossom:
 whitelist:
   enabled: true
   event_id: naddr1...            # naddr/nevent of the NIP-51 list to use as whitelist
+  free_service: false            # if true, whitelist members don't need any payment and  pricing, mints, and payout sections are ignored.
 
 software:
   - name: docker

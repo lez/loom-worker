@@ -45,6 +45,7 @@ export interface YamlConfig {
   whitelist?: {
     enabled?: boolean;
     event_id?: string;
+    free_service?: boolean;
   };
   software?: Array<{
     name: string;

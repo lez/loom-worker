@@ -254,16 +254,23 @@ export class NostrService {
     software: SoftwareInfo[],
     defaultShell: string,
     mints: Array<{ url: string; price: number }>,
-    metric: string,
+    metric: string | undefined,
     minDuration: number,
     maxDuration: number,
+    whitelistEnabled: boolean,
+    whitelistEventId: string,
+    whitelistFreeService: boolean,
     geohash?: string
   ): Promise<string> {
     const content = JSON.stringify({
       name,
       description,
       max_concurrent_jobs: maxConcurrentJobs,
-      current_queue_depth: currentQueueDepth
+      current_queue_depth: currentQueueDepth,
+      ...(whitelistEnabled ? {
+        whitelist_event: whitelistEventId,
+        whitelist_free_service: whitelistFreeService
+      } : {})
     });
 
     const tags: string[][] = [
@@ -274,11 +281,17 @@ export class NostrService {
       // Default shell
       ['default_shell', defaultShell],
       // Pricing format: ["price", "cashu", pricePerSecond, "sat", mint]
-      // Each mint advertises its own price and metric
-      ...mints.map(m => ['price', 'cashu', m.price.toString(), 'sat', m.url]),
-      ['metric', metric],
+      // Each mint advertises its own price and metric when payments are enabled.
+      ...(metric ? [
+        ...mints.map(m => ['price', 'cashu', m.price.toString(), 'sat', m.url]),
+        ['metric', metric]
+      ] : []),
       ['min_duration', minDuration.toString()],
-      ['max_duration', maxDuration.toString()]
+      ['max_duration', maxDuration.toString()],
+      ...(whitelistEnabled ? [
+        ['whitelist_event', whitelistEventId],
+        ['whitelist_free_service', whitelistFreeService.toString()]
+      ] : [])
     ];
 
     // Add geohash if provided

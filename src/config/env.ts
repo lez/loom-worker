@@ -96,9 +96,20 @@ export const MAX_DURATION = getNumber('MAX_DURATION', yamlConfig.worker?.max_dur
 export const GEOHASH = get('GEOHASH', yamlConfig.worker?.geohash, '');
 
 // ---------------------------------------------------------------------------
+// Whitelist
+// ---------------------------------------------------------------------------
+export const WHITELIST_ENABLED = getBoolean('WHITELIST_ENABLED', yamlConfig.whitelist?.enabled, true);
+export const WHITELIST_EVENT_ID = get('WHITELIST_EVENT_ID', yamlConfig.whitelist?.event_id, '');
+export const WHITELIST_FREE_SERVICE = getBoolean('WHITELIST_FREE_SERVICE', yamlConfig.whitelist?.free_service, false);
+
+if (WHITELIST_ENABLED && !WHITELIST_EVENT_ID) {
+  throw new Error('whitelist.event_id (or WHITELIST_EVENT_ID env var) is required when whitelist is enabled');
+}
+
+// ---------------------------------------------------------------------------
 // Pricing
 // ---------------------------------------------------------------------------
-export const METRIC = get('METRIC', yamlConfig.pricing?.metric, 'second');
+export const METRIC = WHITELIST_FREE_SERVICE ? undefined : get('METRIC', yamlConfig.pricing?.metric, 'second');
 
 // ---------------------------------------------------------------------------
 // Mints
@@ -113,6 +124,8 @@ export interface MintConfig {
 }
 
 function resolveMints(): MintConfig[] {
+  if (WHITELIST_FREE_SERVICE) return [];
+
   // YAML mints: array takes priority
   if (yamlConfig.mints?.length) {
     return yamlConfig.mints.map(m => {
@@ -154,9 +167,9 @@ export const MINTS: MintConfig[] = resolveMints();
 // ---------------------------------------------------------------------------
 // Payout
 // ---------------------------------------------------------------------------
-export const LIGHTNING_ADDRESS = get('LIGHTNING_ADDRESS', yamlConfig.payout?.lightning_address, '');
-export const OPERATOR_CREQ = get('OPERATOR_CREQ', yamlConfig.payout?.operator_creq, '');
-export const PAYOUT_FEE_WIGGLE_PERCENT = getFloat('PAYOUT_FEE_WIGGLE_PERCENT', yamlConfig.payout?.fee_wiggle_percent, 2.0);
+export const LIGHTNING_ADDRESS = WHITELIST_FREE_SERVICE ? '' : get('LIGHTNING_ADDRESS', yamlConfig.payout?.lightning_address, '');
+export const OPERATOR_CREQ = WHITELIST_FREE_SERVICE ? '' : get('OPERATOR_CREQ', yamlConfig.payout?.operator_creq, '');
+export const PAYOUT_FEE_WIGGLE_PERCENT = WHITELIST_FREE_SERVICE ? 0 : getFloat('PAYOUT_FEE_WIGGLE_PERCENT', yamlConfig.payout?.fee_wiggle_percent, 2.0);
 
 // ---------------------------------------------------------------------------
 // Blossom
@@ -166,16 +179,6 @@ export const BLOSSOM_SERVERS = getStringList(
   yamlConfig.blossom?.servers,
   ['https://cdn.sovbit.host/']
 );
-
-// ---------------------------------------------------------------------------
-// Whitelist
-// ---------------------------------------------------------------------------
-export const WHITELIST_ENABLED = getBoolean('WHITELIST_ENABLED', yamlConfig.whitelist?.enabled, true);
-export const WHITELIST_EVENT_ID = get('WHITELIST_EVENT_ID', yamlConfig.whitelist?.event_id, '');
-
-if (WHITELIST_ENABLED && !WHITELIST_EVENT_ID) {
-  throw new Error('whitelist.event_id (or WHITELIST_EVENT_ID env var) is required when whitelist is enabled');
-}
 
 // ---------------------------------------------------------------------------
 // Software advertisement

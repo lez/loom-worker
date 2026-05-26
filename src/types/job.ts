@@ -7,7 +7,7 @@ export interface JobRequest {
   stdin: string;
   env: Record<string, string>;
   secrets: Record<string, string>;
-  paymentToken: string;
+  paymentToken?: string;
   timestamp: number;
 }
 
