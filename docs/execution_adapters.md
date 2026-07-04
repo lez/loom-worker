@@ -46,6 +46,17 @@ Communication happens via **Unix domain sockets** for fast, reliable local IPC t
 
 ## Communication Protocol
 
+### Canonical Schema
+
+The protocol types, field names, and runtime validators are defined in
+[`src/execution/protocol/schema.ts`](../src/execution/protocol/schema.ts).
+This is the **single source of truth** — both the worker and adapter
+implementations must conform to it.
+
+Tests in [`src/execution/protocol/schema_test.ts`](../src/execution/protocol/schema_test.ts)
+enforce the wire format contract and catch common bugs (snake_case vs
+camelCase, missing fields, malformed JSON).
+
 ### Socket Location
 
 Default: `/tmp/loom-adapter.sock`

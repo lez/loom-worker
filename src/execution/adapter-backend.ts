@@ -1,52 +1,27 @@
 import { ExecutionBackend, ExecutionResult } from "./interface.ts";
+import {
+  type AdapterMessage,
+  type ExecuteMessage,
+  type CompletedMessage,
+  type ErrorMessage,
+  parseAdapterMessage,
+  serializeMessage,
+  ProtocolError,
+  isCompleted,
+  isError,
+  isStdout,
+  isStderr,
+} from "./protocol/mod.ts";
+import { LineReader, writeLine } from "./protocol/mod.ts";
 
 /**
- * Adapter message types for the protocol
- */
-interface ExecuteMessage {
-  type: "execute";
-  identifier: string;
-  cmd: string;
-  args: string[];
-  stdin: string;
-  env: Record<string, string>;
-}
-
-interface StartedMessage {
-  type: "started";
-}
-
-interface StdoutMessage {
-  type: "stdout";
-  data: string;
-}
-
-interface StderrMessage {
-  type: "stderr";
-  data: string;
-}
-
-interface CompletedMessage {
-  type: "completed";
-  exitCode: number;
-  duration: number;
-}
-
-interface ErrorMessage {
-  type: "error";
-  error: string;
-}
-
-type AdapterMessage =
-  | StartedMessage
-  | StdoutMessage
-  | StderrMessage
-  | CompletedMessage
-  | ErrorMessage;
-
-/**
- * Execution backend that delegates to an external adapter service via Unix domain socket
- * Follows the adapter protocol documented in docs/execution_adapters.md
+ * Execution backend that delegates to an external adapter service via Unix domain socket.
+ *
+ * Uses the shared protocol schema (src/execution/protocol/) for type safety
+ * and runtime validation. Both the worker and adapter implementations must
+ * conform to the same schema — see protocol/schema.ts for the canonical types.
+ *
+ * @see docs/execution_adapters.md
  */
 export class AdapterExecutionBackend implements ExecutionBackend {
   private socketPath: string;
@@ -61,7 +36,6 @@ export class AdapterExecutionBackend implements ExecutionBackend {
 
   async isAvailable(): Promise<boolean> {
     try {
-      // Try to connect to the socket
       const conn = await Deno.connect({
         path: this.socketPath,
         transport: "unix",
@@ -83,177 +57,114 @@ export class AdapterExecutionBackend implements ExecutionBackend {
     args: string[],
     stdin: string,
     env: Record<string, string>,
-    maxExecutionSeconds: number
+    maxExecutionSeconds: number,
   ): Promise<ExecutionResult> {
     const startTime = Date.now();
     const stdoutChunks: string[] = [];
     const stderrChunks: string[] = [];
-    let exitCode = 1;
-    let duration = 0;
     let timedOut = false;
 
-    try{
-      // Connect to adapter socket
+    try {
       const conn = await Deno.connect({
         path: this.socketPath,
         transport: "unix",
       });
 
-      const encoder = new TextEncoder();
-      const decoder = new TextDecoder();
+      const reader = new LineReader(conn);
 
-      // Helper to send line-delimited JSON
-      const send = async (msg: ExecuteMessage) => {
-        const line = JSON.stringify(msg) + "\n";
-        await conn.write(encoder.encode(line));
+      // Send execute message using the shared serializer
+      const executeMsg: ExecuteMessage = {
+        type: "execute",
+        identifier,
+        cmd,
+        args,
+        stdin,
+        env,
       };
+      await writeLine(conn, serializeMessage(executeMsg).trimEnd());
 
-      // Helper to read line-delimited JSON with larger buffer to handle high-volume output
-      let buffer = "";
-      const receive = async (): Promise<AdapterMessage | null> => {
-        // CRITICAL: Check buffer for an existing complete line BEFORE reading more data.
-        // The adapter sends started + stdout + completed in rapid succession after job
-        // completion. Without this check, all messages arrive in one read, only the first
-        // line is returned, and subsequent receive() calls block on conn.read() while
-        // complete messages sit unprocessed in the buffer.
-        const existingNewline = buffer.indexOf("\n");
-        if (existingNewline >= 0) {
-          const line = buffer.slice(0, existingNewline);
-          buffer = buffer.slice(existingNewline + 1);
-          if (line.trim()) {
-            return JSON.parse(line);
-          }
-        }
-
-        while (true) {
-          // Use 64KB buffer instead of 4KB to reduce backpressure on high-volume output
-          const chunk = new Uint8Array(65536);
-          const n = await conn.read(chunk);
-
-          if (n === null) {
-            // Connection closed — process any remaining buffered lines
-            if (buffer.trim()) {
-              const lines = buffer.trim().split("\n");
-              const first = lines[0];
-              buffer = lines.slice(1).join("\n");
-              if (first.trim()) {
-                try {
-                  return JSON.parse(first);
-                } catch {
-                  return null;
-                }
-              }
-            }
-            return null;
-          }
-
-          buffer += decoder.decode(chunk.subarray(0, n));
-
-          const newlineIndex = buffer.indexOf("\n");
-          if (newlineIndex >= 0) {
-            const line = buffer.slice(0, newlineIndex);
-            buffer = buffer.slice(newlineIndex + 1);
-
-            if (line.trim()) {
-              return JSON.parse(line);
-            }
-          }
-        }
-      };
-
-      // Set up timeout
+      // Set up timeout — worker enforces this, not the adapter
       const timeoutMs = maxExecutionSeconds * 1000;
       const timeoutId = setTimeout(() => {
         timedOut = true;
-        try {
-          conn.close();
-        } catch {
-          // Ignore close errors
-        }
+        try { conn.close(); } catch { /* ignore */ }
       }, timeoutMs);
 
       try {
-        // Send execute message
-        await send({
-          type: "execute",
-          identifier,
-          cmd,
-          args,
-          stdin,
-          env,
-        });
-
-        // Read responses
-        let started = false;
         let messageCount = 0;
+
         while (true) {
-          const message = await receive();
-          
-          if (!message) {
+          const line = await reader.readLine();
+
+          if (line === null) {
             // Connection closed without completion message
-            console.log(`   ⚠️  Connection closed after ${messageCount} messages (no completion received)`);
+            console.log(
+              `   ⚠️  Connection closed after ${messageCount} messages (no completion received)`,
+            );
             break;
+          }
+
+          if (line.trim() === "") continue;
+
+          // Use the shared parser with runtime validation
+          let message: AdapterMessage;
+          try {
+            message = parseAdapterMessage(line);
+          } catch (e) {
+            if (e instanceof ProtocolError) {
+              console.error(`   ⚠️  Protocol error: ${e.message}`);
+              if (e.raw) console.error(`      Raw: ${e.raw.slice(0, 200)}`);
+              // Don't crash on a single bad message — skip and continue
+              continue;
+            }
+            throw e;
           }
 
           messageCount++;
 
-          switch (message.type) {
-            case "started":
-              started = true;
-              console.log(`   ✓ Adapter started execution`);
-              break;
-
-            case "stdout":
-              stdoutChunks.push(message.data);
-              // Yield to event loop every 10 messages to prevent blocking
-              if (messageCount % 10 === 0) {
-                await new Promise(resolve => setTimeout(resolve, 0));
-              }
-              break;
-
-            case "stderr":
-              stderrChunks.push(message.data);
-              // Yield to event loop every 10 messages to prevent blocking
-              if (messageCount % 10 === 0) {
-                await new Promise(resolve => setTimeout(resolve, 0));
-              }
-              break;
-
-            case "completed":
-              exitCode = message.exitCode;
-              duration = message.duration;
-              clearTimeout(timeoutId);
-              console.log(`   ✓ Received completion message (exit=${exitCode}, duration=${duration}s)`);
-              conn.close();
-              
-              return {
-                exitCode,
-                stdout: stdoutChunks.join(""),
-                stderr: stderrChunks.join(""),
-                duration,
-              };
-
-            case "error":
-              clearTimeout(timeoutId);
-              conn.close();
-              
-              return {
-                exitCode: 1,
-                stdout: stdoutChunks.join(""),
-                stderr: `Adapter error: ${message.error}`,
-                duration: Math.floor((Date.now() - startTime) / 1000),
-              };
+          if (isStdout(message)) {
+            stdoutChunks.push(message.data);
+            if (messageCount % 10 === 0) {
+              await new Promise((r) => setTimeout(r, 0));
+            }
+          } else if (isStderr(message)) {
+            stderrChunks.push(message.data);
+            if (messageCount % 10 === 0) {
+              await new Promise((r) => setTimeout(r, 0));
+            }
+          } else if (isCompleted(message)) {
+            clearTimeout(timeoutId);
+            console.log(
+              `   ✓ Received completion message (exit=${message.exitCode}, duration=${message.duration}s)`,
+            );
+            conn.close();
+            return {
+              exitCode: message.exitCode,
+              stdout: stdoutChunks.join(""),
+              stderr: stderrChunks.join(""),
+              duration: message.duration,
+            };
+          } else if (isError(message)) {
+            clearTimeout(timeoutId);
+            conn.close();
+            return {
+              exitCode: 1,
+              stdout: stdoutChunks.join(""),
+              stderr: `Adapter error: ${message.error}`,
+              duration: Math.floor((Date.now() - startTime) / 1000),
+            };
           }
+          // 'started' message: implicitly handled (we just count it)
         }
 
-        // Connection closed without completion message
+        // Connection closed without completion
         clearTimeout(timeoutId);
-        
+
         if (timedOut) {
           return {
             exitCode: 124,
             stdout: stdoutChunks.join(""),
-            stderr: stderrChunks.join("") + 
+            stderr: stderrChunks.join("") +
               `\n\n[Process killed: exceeded maximum execution time of ${maxExecutionSeconds}s]`,
             duration: maxExecutionSeconds,
           };
@@ -265,24 +176,18 @@ export class AdapterExecutionBackend implements ExecutionBackend {
           stderr: stderrChunks.join("") + "\n\nAdapter connection closed unexpectedly",
           duration: Math.floor((Date.now() - startTime) / 1000),
         };
-
       } finally {
         clearTimeout(timeoutId);
-        try {
-          conn.close();
-        } catch {
-          // Ignore close errors
-        }
+        try { conn.close(); } catch { /* ignore */ }
       }
-
     } catch (error) {
       const duration = Math.floor((Date.now() - startTime) / 1000);
-      
+
       if (timedOut) {
         return {
           exitCode: 124,
           stdout: stdoutChunks.join(""),
-          stderr: stderrChunks.join("") + 
+          stderr: stderrChunks.join("") +
             `\n\n[Process killed: exceeded maximum execution time of ${maxExecutionSeconds}s]`,
           duration: maxExecutionSeconds,
         };
