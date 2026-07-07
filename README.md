@@ -147,10 +147,28 @@ See `docs/execution_adapters.md` for the full protocol specification.
 
 ## Event Kinds
 
+- **0**: Worker Profile (metadata) — published on startup to outbox + indexers
+- **10002**: Relay List (NIP-65 inbox/outbox) — published on startup
+- **10063**: Blossom Server List (BUD-03) — published on startup
 - **10100**: Worker Advertisement
 - **5100**: Job Request
 - **30100**: Job Status Update
 - **5101**: Job Result / Cancellation
+
+### Relays (inbox / outbox)
+
+The worker follows the NIP-65 mailbox model, configured with two relay lists:
+`nostr.inbox` (read — where clients send job requests and DMs) and `nostr.outbox`
+(write — where the worker publishes advertisements and results). A relay in both
+lists is advertised as read+write; `nostr.relays` is a shorthand meaning both.
+The set is published as a kind 10002 relay list on startup, and a kind 10063 list
+announces the Blossom servers where job logs are stored.
+
+On startup the worker also publishes its **profile** (kind 0). Job **results** and
+DMs are delivered to the requester's own NIP-65 **inbox** relays (looked up via the
+`indexer_relays`) unioned with the worker's outbox, so clients receive them even on
+a different relay set. The worker's profile and relay list are broadcast to the
+indexer relays too, for discovery.
 
 ## Access lists (whitelist & freelist)
 

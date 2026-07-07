@@ -67,7 +67,38 @@ export const NOSTR_PRIVATE_KEY = (() => {
     `Invalid nostr.private_key: must be an nsec1... bech32 string or 64-char hex string. Check ${CONFIG_FILE}`
   );
 })();
-export const NOSTR_RELAYS = getStringList(yamlConfig.nostr?.relays, DEFAULT_RELAYS);
+// NIP-65 mailbox model — two plain relay lists:
+//   inbox  (read)  = where clients send job requests / DMs to the worker
+//   outbox (write) = where the worker publishes advertisements / results
+// `relays` is an optional shorthand: any relay listed there is both. A relay in
+// both inbox and outbox is advertised as read+write.
+export const READ_RELAYS = getStringList(
+  yamlConfig.nostr?.inbox,
+  getStringList(yamlConfig.nostr?.relays, DEFAULT_RELAYS),
+);
+export const WRITE_RELAYS = getStringList(
+  yamlConfig.nostr?.outbox,
+  getStringList(yamlConfig.nostr?.relays, DEFAULT_RELAYS),
+);
+// All relay urls (union of inbox + outbox), for generic use / broadcast.
+export const NOSTR_RELAYS = [...new Set([...READ_RELAYS, ...WRITE_RELAYS])];
+
+// Per-relay read/write flags, derived for the kind 10002 relay list.
+export interface RelayEntry {
+  url: string;
+  read: boolean;
+  write: boolean;
+}
+export const RELAY_LIST: RelayEntry[] = NOSTR_RELAYS.map(url => ({
+  url,
+  read: READ_RELAYS.includes(url),
+  write: WRITE_RELAYS.includes(url),
+}));
+// Indexer / lookup relays: aggregators used to discover other users' profiles
+// (kind 0) and relay lists (kind 10002), and to broadcast the worker's own
+// profile/relay-list for discoverability.
+const DEFAULT_INDEXER_RELAYS = ['wss://purplepag.es', 'wss://relay.nostr.band'];
+export const INDEXER_RELAYS = getStringList(yamlConfig.nostr?.indexer_relays, DEFAULT_INDEXER_RELAYS);
 
 // ---------------------------------------------------------------------------
 // Worker

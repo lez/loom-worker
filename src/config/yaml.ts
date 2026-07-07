@@ -18,7 +18,15 @@ export interface YamlMintConfig {
 export interface YamlConfig {
   nostr?: {
     private_key?: string;
+    // NIP-65 mailbox model. `inbox` = read relays (receive job requests/DMs),
+    // `outbox` = write relays (publish ads/results). `relays` is a shorthand for
+    // "both" when inbox/outbox aren't set.
+    inbox?: string[];
+    outbox?: string[];
     relays?: string[];
+    // Indexer/aggregator relays for discovering profiles (kind 0) and relay
+    // lists (kind 10002), and for broadcasting the worker's own profile.
+    indexer_relays?: string[];
   };
   worker?: {
     name?: string;

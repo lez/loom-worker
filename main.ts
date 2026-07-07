@@ -19,6 +19,10 @@ import {
   MINTS,
   METRIC,
   NOSTR_RELAYS,
+  READ_RELAYS,
+  WRITE_RELAYS,
+  INDEXER_RELAYS,
+  BLOSSOM_SERVERS,
   TOOL_DETECTION_CONFIG,
   DEFAULT_SHELL,
   GEOHASH,
@@ -54,6 +58,23 @@ const cashuService = new CashuService();
 await cashuService.initialize();
 const blossomService = new BlossomService(nostrService.signer);
 const executionService = new ExecutionService();
+
+// Announce the worker: its profile (kind 0), where to reach it (NIP-65
+// inbox/outbox), and where it stores logs (BUD-03 Blossom servers). Profile and
+// relay list also go to the indexer relays so clients can discover the worker.
+try {
+  await nostrService.publishProfile();
+  console.log(`🪪 Published profile to outbox + ${INDEXER_RELAYS.length} indexer relays`);
+  await nostrService.publishRelayList();
+  console.log(`📡 Published relay list: ${READ_RELAYS.length} inbox, ${WRITE_RELAYS.length} outbox`);
+  if (BLOSSOM_SERVERS.length) {
+    await nostrService.publishBlossomServerList(BLOSSOM_SERVERS);
+    console.log(`🌸 Published Blossom server list: ${BLOSSOM_SERVERS.length} servers`);
+  }
+} catch (error) {
+  console.error('⚠️  Failed to publish worker metadata:', error);
+}
+
 await executionService.waitForSocket();
 
 // Auto-detect installed tools AND machine specs in a VM (replaces static
@@ -268,6 +289,14 @@ async function processJobRequest(request: JobRequest): Promise<void> {
   console.log(`\n📋 New job request: ${request.id.substring(0, 8)}...`);
   console.log(`   🔗 View job: https://loom.treegaze.com/job/${request.id}`);
   console.log(`   From: ${request.pubkey.substring(0, 16)}...`);
+  // Best-effort: resolve the customer's profile from the indexer relays (async,
+  // non-blocking) just for nicer logging.
+  nostrService.loadProfile(request.pubkey)
+    .then(p => {
+      const name = (p?.name || p?.display_name) as string | undefined;
+      if (name) console.log(`   👤 Customer: ${name}`);
+    })
+    .catch(() => {});
   console.log(`   Command: ${request.cmd} ${request.args.join(' ')}`);
   console.log(`   Stdin length: ${request.stdin.length} chars`);
   console.log(`   ENV vars: ${Object.keys(request.env).length}`);
@@ -691,7 +720,7 @@ async function advertise(): Promise<void> {
  */
 async function main() {
   try {
-    console.log(`🔌 Initializing subscriptions on ${NOSTR_RELAYS.length} relays...`);
+    console.log(`🔌 Initializing subscriptions on ${READ_RELAYS.length} inbox relays...`);
 
     // Subscribe to job requests
     const jobRequests$ = nostrService.subscribeToJobRequests();

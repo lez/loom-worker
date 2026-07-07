@@ -5,10 +5,27 @@
 
 nostr:
   private_key: nsec1...
-  relays:
+  # NIP-65 mailbox model, published as a kind 10002 relay list on startup.
+  #   inbox  = where clients send this worker job requests & DMs (read)
+  #   outbox = where the worker publishes advertisements & results (write)
+  # A relay in both lists is advertised as read+write.
+  inbox:
+    - wss://relay.damus.io
+    - wss://nos.lol
+  outbox:
     - wss://relay.damus.io
     - wss://relay.primal.net
-    - wss://nos.lol
+  # Or, if you don't need to separate them, just list `relays:` (used for both):
+  # relays:
+  #   - wss://relay.damus.io
+  #   - wss://nos.lol
+
+  # Indexer/aggregator relays: used to look up customers' profiles (kind 0) and
+  # relay lists (kind 10002) for routing results to their inbox, and to broadcast
+  # this worker's own profile + relay list for discovery. Defaults shown.
+  indexer_relays:
+    - wss://purplepag.es
+    - wss://relay.nostr.band
 
 worker:
   name: My Loom Worker
