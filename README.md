@@ -90,13 +90,8 @@ blossom:
   servers:
     - https://cdn.sovbit.host/
 
-software:
-  - name: docker
-    version: 28.2.2
-    path: /usr/bin/docker
-  - name: bash
-    version: 5.1.16
-    path: /bin/bash
+# Software is auto-detected in the VM at startup — no manual list.
+# Optionally pin the tool set with `tool_detection:` (see docs/tool_detection.md).
 
 execution:
   default_shell: bash
@@ -104,7 +99,8 @@ execution:
   cleanup_after_job: true
 ```
 
-See `config.example.yml` for a fully commented template.
+See `config.example.yml` for a fully commented template, and
+[`docs/tool_detection.md`](docs/tool_detection.md) for how software is detected.
 
 ### Running
 

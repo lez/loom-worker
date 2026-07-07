@@ -20,7 +20,7 @@ import {
   MINTS,
   METRIC,
   NOSTR_RELAYS,
-  ADVERTISED_SOFTWARE,
+  TOOL_DETECTION_CONFIG,
   DEFAULT_SHELL,
   GEOHASH,
   WHITELIST_ENABLED,
@@ -55,6 +55,42 @@ await cashuService.initialize();
 const blossomService = new BlossomService(nostrService.signer);
 const executionService = new ExecutionService();
 await executionService.waitForSocket();
+
+// Auto-detect installed tools in a VM (replaces static ADVERTISED_SOFTWARE).
+// Runs one probe script via the ordinary execute path — no custom protocol.
+// Retries: right after the socket appears the adapter's VM pool is often still
+// warming ("Pool exhausted"), which would otherwise leave software empty until
+// the next restart. Retry with backoff until a VM frees up.
+let detectedSoftware: Array<{ name: string; version: string; path: string }> = [];
+{
+  const { buildDetectionScript, parseDetectionOutput } = await import("./src/config/tool-detection.ts");
+  const script = buildDetectionScript(TOOL_DETECTION_CONFIG);
+  const MAX_ATTEMPTS = 10;
+  const RETRY_MS = 3000;
+
+  console.log(`🔍 Detecting ${TOOL_DETECTION_CONFIG.length} tools in VM...`);
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const result = await executionService.execute("tool-detect", "sh", ["-c", script], "", {}, 30);
+
+    if (result.exitCode === 0) {
+      detectedSoftware = parseDetectionOutput(result.stdout, TOOL_DETECTION_CONFIG);
+      console.log(`   ✅ Detected ${detectedSoftware.length}/${TOOL_DETECTION_CONFIG.length} tools:`);
+      for (const s of detectedSoftware) {
+        console.log(`      ${s.name} ${s.version} (${s.path})`);
+      }
+      break;
+    }
+
+    const reason = result.stderr.trim().split("\n")[0] || `exit ${result.exitCode}`;
+    if (attempt < MAX_ATTEMPTS) {
+      console.log(`   ⏳ Tool detection attempt ${attempt}/${MAX_ATTEMPTS} failed (${reason}) — retrying in ${RETRY_MS / 1000}s`);
+      await new Promise((r) => setTimeout(r, RETRY_MS));
+    } else {
+      console.log(`   ⚠️  Tool detection failed after ${MAX_ATTEMPTS} attempts (${reason}) — advertisement will have empty software list`);
+    }
+  }
+}
+
 const payoutService = new PayoutService(cashuService, nostrService, databaseService);
 
 // Initialize whitelist service (paid access control)
@@ -126,13 +162,11 @@ function getMintConfig(mintUrl: string) {
 }
 
 /**
- * Parse advertised software from config
+ * Get software for advertisement.
+ * Always comes from auto-detection at startup — no static config fallback.
  */
-function parseAdvertisedSoftware() {
-  return ADVERTISED_SOFTWARE.map(entry => {
-    const [name, version, path] = entry.split(':');
-    return { name, version, path };
-  });
+function getAdvertisedSoftware() {
+  return detectedSoftware;
 }
 
 /**
@@ -596,7 +630,7 @@ async function executeJob(job: Job): Promise<void> {
  */
 async function advertise(): Promise<void> {
   try {
-    const software = parseAdvertisedSoftware();
+    const software = getAdvertisedSoftware();
     
     await nostrService.publishAdvertisement(
       WORKER_NAME,

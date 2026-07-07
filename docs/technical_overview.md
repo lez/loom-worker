@@ -77,7 +77,7 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
 ### Advertisement Flow
 
 1. Worker starts and loads configuration
-2. Parses installed software from config
+2. Auto-detects installed software by probing the VM (see [Tool Detection](./tool_detection.md))
 3. Publishes Kind 10100 advertisement event with:
    - Worker name, description, architecture
    - `S` tags for each software (name, version, path)
@@ -133,7 +133,7 @@ All worker behavior is set in the YAML config file (`./data/config.yml`, or `LOO
 - **Identity** - `nostr.private_key` for worker identity
 - **Pricing** - `mints[].price` (sats/second), `worker.min_duration`, `worker.max_duration`
 - **Capacity** - `worker.max_concurrent_jobs`
-- **Software** - `software:` list
+- **Software** - auto-detected in the VM; optional `tool_detection:` list to pin the tool set
 - **Payment** - `mints:` list of Cashu mints
 - **Network** - `nostr.relays` for relay connections
 - **Access Control** - `whitelist.enabled`, `whitelist.event_id`, `whitelist.advertise_event_id`

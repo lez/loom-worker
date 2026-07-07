@@ -63,7 +63,11 @@ export class ExecutionService {
     maxExecutionSeconds: number
   ): Promise<ExecutionResult> {
     console.log(`   ⚙️  Executing with ${this.backend.getName()}...`);
-    console.log(`   📝 Command: ${cmd} ${args.join(' ')}`);
+    // Collapse whitespace and cap length — some commands (e.g. the startup tool
+    // probe) are long multi-line scripts and would flood the log otherwise.
+    const cmdLine = `${cmd} ${args.join(' ')}`.replace(/\s+/g, ' ').trim();
+    const shownCmd = cmdLine.length > 120 ? `${cmdLine.slice(0, 120)}… (${cmdLine.length} chars)` : cmdLine;
+    console.log(`   📝 Command: ${shownCmd}`);
     console.log(`   ⏱️  Max execution time: ${maxExecutionSeconds}s (based on payment)`);
     return await this.backend.execute(identifier, cmd, args, stdin, env, maxExecutionSeconds);
   }
