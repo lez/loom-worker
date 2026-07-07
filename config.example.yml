@@ -5,19 +5,20 @@
 
 nostr:
   private_key: nsec1...
-  # NIP-65 relay list (published as a kind 10002 event on startup). A bare
-  # string is both inbox (read) and outbox (write). Use the object form with a
-  # marker to make a relay inbox-only or outbox-only:
-  #   - inbox (read)  = where clients send this worker job requests & DMs
-  #   - outbox (write) = where the worker publishes advertisements & results
-  relays:
-    - wss://relay.damus.io           # read + write (both)
-    - wss://relay.primal.net
+  # NIP-65 mailbox model, published as a kind 10002 relay list on startup.
+  #   inbox  = where clients send this worker job requests & DMs (read)
+  #   outbox = where the worker publishes advertisements & results (write)
+  # A relay in both lists is advertised as read+write.
+  inbox:
+    - wss://relay.damus.io
     - wss://nos.lol
-    # - url: wss://inbox.example.com
-    #   marker: read                 # inbox only
-    # - url: wss://outbox.example.com
-    #   marker: write                # outbox only
+  outbox:
+    - wss://relay.damus.io
+    - wss://relay.primal.net
+  # Or, if you don't need to separate them, just list `relays:` (used for both):
+  # relays:
+  #   - wss://relay.damus.io
+  #   - wss://nos.lol
 
   # Indexer/aggregator relays: used to look up customers' profiles (kind 0) and
   # relay lists (kind 10002) for routing results to their inbox, and to broadcast

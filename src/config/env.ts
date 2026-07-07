@@ -67,45 +67,33 @@ export const NOSTR_PRIVATE_KEY = (() => {
     `Invalid nostr.private_key: must be an nsec1... bech32 string or 64-char hex string. Check ${CONFIG_FILE}`
   );
 })();
-// NIP-65 relay list: each relay is inbox (read), outbox (write), or both.
+// NIP-65 mailbox model — two plain relay lists:
+//   inbox  (read)  = where clients send job requests / DMs to the worker
+//   outbox (write) = where the worker publishes advertisements / results
+// `relays` is an optional shorthand: any relay listed there is both. A relay in
+// both inbox and outbox is advertised as read+write.
+export const READ_RELAYS = getStringList(
+  yamlConfig.nostr?.inbox,
+  getStringList(yamlConfig.nostr?.relays, DEFAULT_RELAYS),
+);
+export const WRITE_RELAYS = getStringList(
+  yamlConfig.nostr?.outbox,
+  getStringList(yamlConfig.nostr?.relays, DEFAULT_RELAYS),
+);
+// All relay urls (union of inbox + outbox), for generic use / broadcast.
+export const NOSTR_RELAYS = [...new Set([...READ_RELAYS, ...WRITE_RELAYS])];
+
+// Per-relay read/write flags, derived for the kind 10002 relay list.
 export interface RelayEntry {
   url: string;
-  read: boolean;   // inbox — where the worker receives job requests / DMs
-  write: boolean;  // outbox — where the worker publishes ads / results
+  read: boolean;
+  write: boolean;
 }
-
-function resolveRelays(): RelayEntry[] {
-  const raw = yamlConfig.nostr?.relays;
-  const source: Array<string | { url: string; marker?: 'read' | 'write' | 'both' }> =
-    raw?.length ? raw : DEFAULT_RELAYS;
-
-  const byUrl = new Map<string, RelayEntry>();
-  for (const r of source) {
-    if (typeof r === 'string') {
-      if (r) byUrl.set(r, { url: r, read: true, write: true });
-    } else if (r?.url) {
-      const marker = r.marker ?? 'both';
-      byUrl.set(r.url, { url: r.url, read: marker !== 'write', write: marker !== 'read' });
-    }
-  }
-  const entries = [...byUrl.values()];
-  if (entries.length === 0) throw new Error(`No valid nostr.relays configured in ${CONFIG_FILE}`);
-  return entries;
-}
-
-export const RELAY_LIST: RelayEntry[] = resolveRelays();
-// All relay urls (union). Kept for generic use and as a fallback.
-export const NOSTR_RELAYS = RELAY_LIST.map(r => r.url);
-// Inbox relays (read). Fall back to all if none are marked read.
-export const READ_RELAYS = (() => {
-  const r = RELAY_LIST.filter(e => e.read).map(e => e.url);
-  return r.length ? r : NOSTR_RELAYS;
-})();
-// Outbox relays (write). Fall back to all if none are marked write.
-export const WRITE_RELAYS = (() => {
-  const w = RELAY_LIST.filter(e => e.write).map(e => e.url);
-  return w.length ? w : NOSTR_RELAYS;
-})();
+export const RELAY_LIST: RelayEntry[] = NOSTR_RELAYS.map(url => ({
+  url,
+  read: READ_RELAYS.includes(url),
+  write: WRITE_RELAYS.includes(url),
+}));
 // Indexer / lookup relays: aggregators used to discover other users' profiles
 // (kind 0) and relay lists (kind 10002), and to broadcast the worker's own
 // profile/relay-list for discoverability.

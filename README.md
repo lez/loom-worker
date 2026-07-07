@@ -157,12 +157,12 @@ See `docs/execution_adapters.md` for the full protocol specification.
 
 ### Relays (inbox / outbox)
 
-The worker follows the NIP-65 mailbox model. Each configured relay is an **inbox**
-(read — where clients send job requests and DMs), an **outbox** (write — where the
-worker publishes advertisements and results), or both. The set is published as a
-kind 10002 relay list on startup, and a kind 10063 list announces the Blossom
-servers where job logs are stored. Mark a relay read- or write-only via the object
-form in `nostr.relays` (see `config.example.yml`).
+The worker follows the NIP-65 mailbox model, configured with two relay lists:
+`nostr.inbox` (read — where clients send job requests and DMs) and `nostr.outbox`
+(write — where the worker publishes advertisements and results). A relay in both
+lists is advertised as read+write; `nostr.relays` is a shorthand meaning both.
+The set is published as a kind 10002 relay list on startup, and a kind 10063 list
+announces the Blossom servers where job logs are stored.
 
 On startup the worker also publishes its **profile** (kind 0). Job **results** and
 DMs are delivered to the requester's own NIP-65 **inbox** relays (looked up via the
