@@ -19,6 +19,9 @@ import {
   MINTS,
   METRIC,
   NOSTR_RELAYS,
+  READ_RELAYS,
+  WRITE_RELAYS,
+  BLOSSOM_SERVERS,
   TOOL_DETECTION_CONFIG,
   DEFAULT_SHELL,
   GEOHASH,
@@ -54,6 +57,20 @@ const cashuService = new CashuService();
 await cashuService.initialize();
 const blossomService = new BlossomService(nostrService.signer);
 const executionService = new ExecutionService();
+
+// Announce where to reach this worker (NIP-65 inbox/outbox) and where it stores
+// logs (BUD-03 Blossom servers), so clients can route requests and fetch results.
+try {
+  await nostrService.publishRelayList();
+  console.log(`📡 Published relay list: ${READ_RELAYS.length} inbox, ${WRITE_RELAYS.length} outbox`);
+  if (BLOSSOM_SERVERS.length) {
+    await nostrService.publishBlossomServerList(BLOSSOM_SERVERS);
+    console.log(`🌸 Published Blossom server list: ${BLOSSOM_SERVERS.length} servers`);
+  }
+} catch (error) {
+  console.error('⚠️  Failed to publish relay/Blossom lists:', error);
+}
+
 await executionService.waitForSocket();
 
 // Auto-detect installed tools AND machine specs in a VM (replaces static
@@ -691,7 +708,7 @@ async function advertise(): Promise<void> {
  */
 async function main() {
   try {
-    console.log(`🔌 Initializing subscriptions on ${NOSTR_RELAYS.length} relays...`);
+    console.log(`🔌 Initializing subscriptions on ${READ_RELAYS.length} inbox relays...`);
 
     // Subscribe to job requests
     const jobRequests$ = nostrService.subscribeToJobRequests();

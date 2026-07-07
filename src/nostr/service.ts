@@ -10,14 +10,19 @@ import { Observable } from "rxjs";
 import { distinct } from "rxjs/operators";
 import {
   NOSTR_PRIVATE_KEY,
-  NOSTR_RELAYS
+  NOSTR_RELAYS,
+  READ_RELAYS,
+  WRITE_RELAYS,
+  RELAY_LIST
 } from "../config/env.ts";
 import {
   KIND_JOB_REQUEST,
   KIND_JOB_CANCELLATION,
   KIND_WORKER_ADVERTISEMENT,
   KIND_JOB_STATUS,
-  KIND_JOB_RESULT
+  KIND_JOB_RESULT,
+  KIND_RELAY_LIST,
+  KIND_BLOSSOM_SERVERS
 } from "../config/constants.ts";
 
 // Configure NIP-44 encryption for job-related kinds (optional for Loom Phase 1)
@@ -87,7 +92,7 @@ export class NostrService {
       // @ts-ignore - applesauce-factory@4.x lacks poll/torrent vs core@5 interface; safe for SendWrappedMessage
       this.factory,
       (event: NostrEvent, relays?: string[]) => {
-        this.relayPool.publish(relays || NOSTR_RELAYS, event as any);
+        this.relayPool.publish(relays || WRITE_RELAYS, event as any);
       }
     );
     console.log(`✅ Nostr service initialized`);
@@ -121,12 +126,12 @@ export class NostrService {
       since: Math.floor(Date.now() / 1000)
     };
 
-    console.log(`👂 Subscribing to job requests on ${NOSTR_RELAYS.length} relays...`);
+    console.log(`👂 Subscribing to job requests on ${READ_RELAYS.length} inbox relays...`);
     
     // Create subscription - only subscribe to new events from relays
     // Don't query the store since it's empty on startup
     // @ts-ignore - RxJS version conflicts between applesauce packages
-    const jobRequests$ = this.relayPool.subscription(NOSTR_RELAYS, filter).pipe(
+    const jobRequests$ = this.relayPool.subscription(READ_RELAYS, filter).pipe(
       onlyEvents(),
       // Add new events to store
       mapEventsToStore(this.eventStore),
@@ -153,7 +158,7 @@ export class NostrService {
     
     // Only subscribe to new events from relays, don't query empty store
     // @ts-ignore - RxJS version conflicts between applesauce packages
-    const cancellations$ = this.relayPool.subscription(NOSTR_RELAYS, filter).pipe(
+    const cancellations$ = this.relayPool.subscription(READ_RELAYS, filter).pipe(
       onlyEvents(),
       mapEventsToStore(this.eventStore),
       distinct((e: any) => e.id),
@@ -196,7 +201,7 @@ export class NostrService {
         console.log(`👂 Subscribing to whitelist by event ID: ${decoded.data.id.substring(0, 16)}...`);
         
         // Start relay subscription to populate store
-        this.relayPool.subscription(decoded.data.relays || NOSTR_RELAYS, filter).pipe(
+        this.relayPool.subscription(decoded.data.relays || READ_RELAYS, filter).pipe(
           onlyEvents(),
           mapEventsToStore(this.eventStore)
         ).subscribe();
@@ -236,7 +241,7 @@ export class NostrService {
 
     // Start relay subscription to populate the event store
     // This runs in the background and adds events to the store
-    this.relayPool.subscription(relays || NOSTR_RELAYS, filter).pipe(
+    this.relayPool.subscription(relays || READ_RELAYS, filter).pipe(
       onlyEvents(),
       mapEventsToStore(this.eventStore)
     ).subscribe();
@@ -331,9 +336,38 @@ export class NostrService {
     });
 
     const signed = await this.factory.sign(draft);
-    await this.relayPool.publish(NOSTR_RELAYS, signed);
+    await this.relayPool.publish(WRITE_RELAYS, signed);
     this.eventStore.add(signed);
 
+    return signed.id;
+  }
+
+  /**
+   * Publish the worker's NIP-65 relay list (kind 10002) — its inbox (read) and
+   * outbox (write) relays. Broadcast to every configured relay so clients can
+   * discover where to send job requests and find the worker's events.
+   */
+  async publishRelayList(): Promise<string> {
+    const tags = RELAY_LIST.map(r =>
+      r.read && r.write ? ['r', r.url] : ['r', r.url, r.read ? 'read' : 'write']
+    );
+    const draft = await this.factory.build({ kind: KIND_RELAY_LIST, content: '', tags });
+    const signed = await this.factory.sign(draft);
+    await this.relayPool.publish(NOSTR_RELAYS, signed);
+    this.eventStore.add(signed);
+    return signed.id;
+  }
+
+  /**
+   * Publish the worker's Blossom server list (kind 10063, BUD-03) so clients
+   * know where the worker uploads job logs. Broadcast to all configured relays.
+   */
+  async publishBlossomServerList(servers: string[]): Promise<string> {
+    const tags = servers.map(url => ['server', url]);
+    const draft = await this.factory.build({ kind: KIND_BLOSSOM_SERVERS, content: '', tags });
+    const signed = await this.factory.sign(draft);
+    await this.relayPool.publish(NOSTR_RELAYS, signed);
+    this.eventStore.add(signed);
     return signed.id;
   }
 
@@ -384,7 +418,7 @@ export class NostrService {
     this.lastJobStatusIds.set(jobId, { id: signed.id, timestamp: now });
     
     // Publish to relays asynchronously (don't block)
-    this.relayPool.publish(NOSTR_RELAYS, signed).catch(error => {
+    this.relayPool.publish(WRITE_RELAYS, signed).catch(error => {
       console.error(`Failed to publish job status to relays:`, error);
     });
     this.eventStore.add(signed);
@@ -426,7 +460,7 @@ export class NostrService {
     const signed = await this.factory.sign(draft);
     
     // Publish to relays with detailed logging
-    const responses = await this.relayPool.publish(NOSTR_RELAYS, signed);
+    const responses = await this.relayPool.publish(WRITE_RELAYS, signed);
     
     let successCount = 0;
     responses.forEach((response) => {
@@ -467,7 +501,7 @@ export class NostrService {
    * Publishes gift-wrapped events to the specified relays (or default relays).
    */
   async sendDirectMessage(recipientPubkey: string, content: string, relays?: string[]): Promise<void> {
-    const targetRelays = relays?.length ? relays : NOSTR_RELAYS;
+    const targetRelays = relays?.length ? relays : WRITE_RELAYS;
 
     // Ephemeral signer — random identity per message (NIP-59 privacy)
     const ephemeralFactory = new EventFactory({ signer: new SimpleSigner() });

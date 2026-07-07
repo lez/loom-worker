@@ -18,7 +18,9 @@ export interface YamlMintConfig {
 export interface YamlConfig {
   nostr?: {
     private_key?: string;
-    relays?: string[];
+    // NIP-65 relay list. A bare string means read+write; an object with a
+    // marker restricts a relay to inbox ("read") or outbox ("write") only.
+    relays?: Array<string | { url: string; marker?: "read" | "write" | "both" }>;
   };
   worker?: {
     name?: string;
