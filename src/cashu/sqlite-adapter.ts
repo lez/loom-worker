@@ -73,12 +73,15 @@ export class DenoSqliteAdapter {
     }
   }
 
-  close(cb: (err: Error | null) => void): void {
+  close(cb?: (err: Error | null) => void): void {
+    // cb is optional: cashu-ts passes one, but our own shutdown calls close()
+    // bare. Guard every invocation so a missing cb (or a double-close throw)
+    // can't crash shutdown with "cb is not a function".
     try {
       this.db.close();
-      cb(null);
+      cb?.(null);
     } catch (err) {
-      cb(err instanceof Error ? err : new Error(String(err)));
+      cb?.(err instanceof Error ? err : new Error(String(err)));
     }
   }
 }
