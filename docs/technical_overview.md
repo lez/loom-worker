@@ -8,15 +8,15 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
 
 - **Deno** runtime with TypeScript
 - **RxJS** for reactive event streams
-- **SQLite** (via Deno KV) for local state management
-- **Subprocess execution** for command running
+- **SQLite** (via `@db/sqlite`) for local state management
+- **Adapter-based execution** over a Unix domain socket (no local subprocess execution)
 
 ### Key Dependencies
 
 - Custom Nostr client implementation for relay communication
 - Cashu wallet integration for payment handling
 - Blossom client for file uploads
-- Native Deno APIs for process execution
+- External execution adapter over a Unix domain socket (Docker, VM, nix shell, custom)
 
 ## Application Structure
 
@@ -42,10 +42,10 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
 - Returns public URLs for log access
 
 **Execution Service** (`src/execution/service.ts`)
-- Pluggable backend architecture
-- Default shell backend for command execution
+- Delegates all execution to an external adapter over a Unix domain socket (no local execution)
+- Blocks at startup until the adapter socket is available
 - Enforces timeout limits based on payment
-- Captures stdout/stderr output
+- Captures streamed stdout/stderr output
 - Returns execution results (exit code, duration, output)
 
 **Whitelist Service** (`src/whitelist/service.ts`)
@@ -59,18 +59,17 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
 - Stores job metadata and execution results
 - Provides query interface for historical data
 
-### Execution Backends
+### Execution Backend
 
-**Shell Backend** (`src/execution/shell-backend.ts`)
-- Executes commands via system shell (bash/zsh/sh)
-- Implements subprocess pattern: `cmd + args + stdin + env`
-- Enforces timeout with process termination
-- Captures all output streams
+**Adapter Backend** (`src/execution/adapter-backend.ts`)
+- The only backend: connects to an external adapter over a Unix domain socket
+- Sends an `execute` message (`cmd + args + stdin + env`) and streams back `stdout`/`stderr`/`completed`
+- Worker-side timeout: closes the socket when the paid time is exceeded
+- Speaks the line-delimited JSON protocol in `src/execution/protocol/` (see [Adapter Protocol](./adapter_protocol.md))
 
 **Pluggable Interface** (`src/execution/interface.ts`)
-- Defines `ExecutionBackend` interface
-- Allows custom backends (Docker, VMs, Kubernetes, etc.)
-- Operators can implement their own execution strategies
+- Defines the `ExecutionBackend` interface
+- The actual runtime (Docker, VM, nix shell, Kubernetes, …) lives entirely in the external adapter, not the worker
 
 ## Data Flow
 
@@ -153,12 +152,12 @@ All worker behavior is set in the YAML config file (`./data/config.yml`, or `LOO
 - **Whitelist Control** - Optional pubkey-based access control
 - **Payment Verification** - Validates Cashu tokens before execution
 - **Timeout Enforcement** - Kills processes exceeding paid time
-- **Isolated Execution** - Commands run in subprocess isolation
+- **Isolated Execution** - Commands run inside the external adapter (VM/container isolation), never on the worker host
 - **Token Locking** - Only accepts pubkey-locked payment tokens
 
 ## Execution Model
 
-Follows the subprocess pattern (similar to `Deno.Command`):
+Jobs use a subprocess-style shape (similar to `Deno.Command`). The worker forwards it to the adapter, which runs it in its VM/container:
 
 ```typescript
 // Job request specifies:
@@ -169,7 +168,7 @@ Follows the subprocess pattern (similar to `Deno.Command`):
   env: { "API_KEY": "secret" }
 }
 
-// Worker executes:
+// Adapter executes (inside its runtime):
 python3 script.py --verbose < stdin
 // with environment variables set
 ```

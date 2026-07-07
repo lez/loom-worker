@@ -10,7 +10,7 @@ A Deno-based worker implementation for the Loom protocol - a decentralized gener
 
 Loom Worker enables you to offer compute resources and earn sats by executing commands for clients over the Nostr network. It features:
 
-- **Pluggable Execution Backends**: External adapters via Unix domain socket (Docker, VMs, shell, or custom)
+- **Adapter-based Execution**: All jobs run in an external adapter over a Unix domain socket (Docker, VM, nix shell, or custom) — the worker itself never executes commands locally
 - **Cashu Payment Integration**: Multi-mint support with per-mint pricing and automatic change
 - **Automatic Payouts**: Operator earnings via Lightning or Cashu NIP-17 DMs
 - **Blossom File Storage**: Decentralized stdout/stderr storage
@@ -88,15 +88,14 @@ payout:
 
 blossom:
   servers:
-    - https://cdn.sovbit.host/
+    - https://cdn.hzrd149.com
 
 # Software is auto-detected in the VM at startup — no manual list.
 # Optionally pin the tool set with `tool_detection:` (see docs/tool_detection.md).
 
 execution:
-  default_shell: bash
-  workspace_dir: ./workspace
-  cleanup_after_job: true
+  default_shell: bash            # advertised to clients as the default shell
+  # adapter: unix:///tmp/loom/adapter.sock   # execution adapter socket (default: /tmp/loom/adapter.sock)
 ```
 
 See `config.example.yml` for a fully commented template, and
@@ -117,6 +116,8 @@ deno task dev
 ### Execution Adapters
 
 Loom Worker delegates job execution to an external adapter process via Unix domain socket (`/tmp/loom/adapter.sock` by default). This decouples the worker from any specific runtime — the adapter handles the actual execution in Docker, a VM, nix shell, or anything else.
+
+**An adapter is required.** The worker performs no local command execution of its own — earlier versions shipped a built-in shell backend, but that has been removed. On startup the worker blocks (logging `⏳ Waiting for adapter socket…`) until the adapter socket is available, and it also probes the adapter to auto-detect installed tools for its advertisement (see [`docs/tool_detection.md`](docs/tool_detection.md)).
 
 The adapter protocol uses line-delimited JSON:
 
@@ -142,11 +143,13 @@ See `docs/execution_adapters.md` for the full protocol specification.
 - **Time-based billing**: `cost = price × execution_time`
 - **Change**: Unused payment returned as Cashu token
 - **Auto-payout**: When a mint balance exceeds `payout_threshold`, earnings are sent to the operator via Lightning or Cashu NIP-17 DM
+- **Contribution**: A small portion (4.2%) of each payout supports Loom's ongoing development; the operator receives the remainder
 
 ## Event Kinds
 
 - **10100**: Worker Advertisement
 - **5100**: Job Request
+- **30100**: Job Status Update
 - **5101**: Job Result / Cancellation
 
 ## Access lists (whitelist & freelist)

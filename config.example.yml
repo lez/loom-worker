@@ -100,7 +100,5 @@ freelist:
 #   - name: act                              # "act version 0.2.83" → 0.2.83
 
 execution:
-  default_shell: bash
-  workspace_dir: ./workspace
-  cleanup_after_job: true
-  # adapter: unix:///tmp/loom/adapter.sock   # execution adapter socket (default shown)
+  default_shell: bash            # advertised to clients as the default shell
+  # adapter: unix:///tmp/loom/adapter.sock   # execution adapter socket (default: /tmp/loom/adapter.sock)
