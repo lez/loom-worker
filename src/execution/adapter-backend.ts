@@ -111,19 +111,37 @@ export class AdapterExecutionBackend implements ExecutionBackend {
       // Helper to read line-delimited JSON with larger buffer to handle high-volume output
       let buffer = "";
       const receive = async (): Promise<AdapterMessage | null> => {
+        // CRITICAL: Check buffer for an existing complete line BEFORE reading more data.
+        // The adapter sends started + stdout + completed in rapid succession after job
+        // completion. Without this check, all messages arrive in one read, only the first
+        // line is returned, and subsequent receive() calls block on conn.read() while
+        // complete messages sit unprocessed in the buffer.
+        const existingNewline = buffer.indexOf("\n");
+        if (existingNewline >= 0) {
+          const line = buffer.slice(0, existingNewline);
+          buffer = buffer.slice(existingNewline + 1);
+          if (line.trim()) {
+            return JSON.parse(line);
+          }
+        }
+
         while (true) {
           // Use 64KB buffer instead of 4KB to reduce backpressure on high-volume output
           const chunk = new Uint8Array(65536);
           const n = await conn.read(chunk);
-          
+
           if (n === null) {
-            // Connection closed
+            // Connection closed — process any remaining buffered lines
             if (buffer.trim()) {
-              // Try to parse remaining buffer
-              try {
-                return JSON.parse(buffer.trim());
-              } catch {
-                return null;
+              const lines = buffer.trim().split("\n");
+              const first = lines[0];
+              buffer = lines.slice(1).join("\n");
+              if (first.trim()) {
+                try {
+                  return JSON.parse(first);
+                } catch {
+                  return null;
+                }
               }
             }
             return null;
@@ -135,7 +153,7 @@ export class AdapterExecutionBackend implements ExecutionBackend {
           if (newlineIndex >= 0) {
             const line = buffer.slice(0, newlineIndex);
             buffer = buffer.slice(newlineIndex + 1);
-            
+
             if (line.trim()) {
               return JSON.parse(line);
             }
