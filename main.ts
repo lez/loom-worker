@@ -13,7 +13,6 @@ import { firstValueFrom } from "rxjs";
 import {
   WORKER_NAME,
   WORKER_DESCRIPTION,
-  WORKER_ARCHITECTURE,
   MAX_CONCURRENT_JOBS,
   MIN_DURATION,
   MAX_DURATION,
@@ -39,6 +38,7 @@ import {
   STATUS_FAILED
 } from "./src/config/constants.ts";
 import type { Job, JobRequest } from "./src/types/job.ts";
+import type { MachineSpecs } from "./src/config/machine-detection.ts";
 
 console.log(`
 ╔═══════════════════════════════════════╗
@@ -56,37 +56,56 @@ const blossomService = new BlossomService(nostrService.signer);
 const executionService = new ExecutionService();
 await executionService.waitForSocket();
 
-// Auto-detect installed tools in a VM (replaces static ADVERTISED_SOFTWARE).
-// Runs one probe script via the ordinary execute path — no custom protocol.
+// Auto-detect installed tools AND machine specs in a VM (replaces static
+// ADVERTISED_SOFTWARE). Both probes run in ONE execute — the tool script and the
+// machine script are concatenated, separated by a marker line, and the combined
+// stdout is split back apart. One VM grab, one retry loop.
+//
 // Retries: right after the socket appears the adapter's VM pool is often still
-// warming ("Pool exhausted"), which would otherwise leave software empty until
-// the next restart. Retry with backoff until a VM frees up.
+// warming ("Pool exhausted" → adapter error, exit 1), which would otherwise
+// leave the advertisement empty until the next restart. Retry with backoff.
+const SPEC_MARKER = "===SPECS===";
 let detectedSoftware: Array<{ name: string; version: string; path: string }> = [];
+let detectedSpecs: MachineSpecs = {};
 {
   const { buildDetectionScript, parseDetectionOutput } = await import("./src/config/tool-detection.ts");
-  const script = buildDetectionScript(TOOL_DETECTION_CONFIG);
+  const { buildMachineScript, parseMachineSpecs } = await import("./src/config/machine-detection.ts");
+  const script =
+    buildDetectionScript(TOOL_DETECTION_CONFIG) +
+    `printf '${SPEC_MARKER}\\n'\n` +
+    buildMachineScript();
   const MAX_ATTEMPTS = 10;
   const RETRY_MS = 3000;
 
-  console.log(`🔍 Detecting ${TOOL_DETECTION_CONFIG.length} tools in VM...`);
+  console.log(`🔍 Detecting ${TOOL_DETECTION_CONFIG.length} tools + machine specs in VM...`);
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const result = await executionService.execute("tool-detect", "sh", ["-c", script], "", {}, 30);
+    const result = await executionService.execute("detect", "sh", ["-c", script], "", {}, 30);
 
     if (result.exitCode === 0) {
-      detectedSoftware = parseDetectionOutput(result.stdout, TOOL_DETECTION_CONFIG);
+      const [toolOut, machineOut] = result.stdout.split(`${SPEC_MARKER}\n`);
+      detectedSoftware = parseDetectionOutput(toolOut ?? "", TOOL_DETECTION_CONFIG);
+      detectedSpecs = parseMachineSpecs(machineOut ?? "");
+
       console.log(`   ✅ Detected ${detectedSoftware.length}/${TOOL_DETECTION_CONFIG.length} tools:`);
       for (const s of detectedSoftware) {
         console.log(`      ${s.name} ${s.version} (${s.path})`);
       }
+      const parts = [
+        detectedSpecs.arch,
+        detectedSpecs.cpu && `${detectedSpecs.cpu} CPU`,
+        detectedSpecs.ram && `${detectedSpecs.ram} RAM`,
+        detectedSpecs.disk && `${detectedSpecs.disk} disk`,
+      ].filter(Boolean);
+      console.log(`   🖥️  Machine: ${parts.join(", ") || "unknown"}`);
       break;
     }
 
     const reason = result.stderr.trim().split("\n")[0] || `exit ${result.exitCode}`;
     if (attempt < MAX_ATTEMPTS) {
-      console.log(`   ⏳ Tool detection attempt ${attempt}/${MAX_ATTEMPTS} failed (${reason}) — retrying in ${RETRY_MS / 1000}s`);
+      console.log(`   ⏳ Detection attempt ${attempt}/${MAX_ATTEMPTS} failed (${reason}) — retrying in ${RETRY_MS / 1000}s`);
       await new Promise((r) => setTimeout(r, RETRY_MS));
     } else {
-      console.log(`   ⚠️  Tool detection failed after ${MAX_ATTEMPTS} attempts (${reason}) — advertisement will have empty software list`);
+      console.log(`   ⚠️  Detection failed after ${MAX_ATTEMPTS} attempts (${reason}) — advertisement will omit software/specs`);
     }
   }
 }
@@ -632,10 +651,14 @@ async function advertise(): Promise<void> {
   try {
     const software = getAdvertisedSoftware();
     
+    // Always from detection — never config. The A tag is required by clients,
+    // so fall back to "unknown" (not a config value) if detection fully failed.
+    const architecture = detectedSpecs.arch ?? "unknown";
+
     await nostrService.publishAdvertisement(
       WORKER_NAME,
       WORKER_DESCRIPTION,
-      WORKER_ARCHITECTURE,
+      architecture,
       MAX_CONCURRENT_JOBS,
       currentQueueDepth,
       software,
@@ -653,7 +676,8 @@ async function advertise(): Promise<void> {
         advertiseFreelistEvent: FREELIST_ADVERTISE_EVENT_ID,
         freelistTimeout: FREELIST_TIMEOUT
       },
-      GEOHASH || undefined
+      GEOHASH || undefined,
+      { cpu: detectedSpecs.cpu, ram: detectedSpecs.ram, disk: detectedSpecs.disk }
     );
     console.log(`📢 Advertisement published (queue: ${currentQueueDepth}/${MAX_CONCURRENT_JOBS})`);
     console.log(`   Software: ${software.map(s => `${s.name}@${s.version}`).join(', ')}`);

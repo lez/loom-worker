@@ -74,7 +74,7 @@ export const NOSTR_RELAYS = getStringList(yamlConfig.nostr?.relays, DEFAULT_RELA
 // ---------------------------------------------------------------------------
 export const WORKER_NAME = getString(yamlConfig.worker?.name, 'Loom Worker');
 export const WORKER_DESCRIPTION = getString(yamlConfig.worker?.description, 'Generic compute worker');
-export const WORKER_ARCHITECTURE = getString(yamlConfig.worker?.architecture, 'linux/amd64');
+// architecture is auto-detected from the VM, not configured — see machine-detection.ts
 export const MAX_CONCURRENT_JOBS = getNumber(yamlConfig.worker?.max_concurrent_jobs, 3);
 export const MIN_DURATION = getNumber(yamlConfig.worker?.min_duration, 10);
 export const MAX_DURATION = getNumber(yamlConfig.worker?.max_duration, 3600);
