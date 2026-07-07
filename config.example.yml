@@ -19,6 +19,13 @@ nostr:
     # - url: wss://outbox.example.com
     #   marker: write                # outbox only
 
+  # Indexer/aggregator relays: used to look up customers' profiles (kind 0) and
+  # relay lists (kind 10002) for routing results to their inbox, and to broadcast
+  # this worker's own profile + relay list for discovery. Defaults shown.
+  indexer_relays:
+    - wss://purplepag.es
+    - wss://relay.nostr.band
+
 worker:
   name: My Loom Worker
   description: "2vcpu, 4gb ram, 25gb nvme. Running docker, nix & act"

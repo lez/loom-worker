@@ -21,6 +21,9 @@ export interface YamlConfig {
     // NIP-65 relay list. A bare string means read+write; an object with a
     // marker restricts a relay to inbox ("read") or outbox ("write") only.
     relays?: Array<string | { url: string; marker?: "read" | "write" | "both" }>;
+    // Indexer/aggregator relays for discovering profiles (kind 0) and relay
+    // lists (kind 10002), and for broadcasting the worker's own profile.
+    indexer_relays?: string[];
   };
   worker?: {
     name?: string;

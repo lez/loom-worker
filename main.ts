@@ -21,6 +21,7 @@ import {
   NOSTR_RELAYS,
   READ_RELAYS,
   WRITE_RELAYS,
+  INDEXER_RELAYS,
   BLOSSOM_SERVERS,
   TOOL_DETECTION_CONFIG,
   DEFAULT_SHELL,
@@ -58,9 +59,12 @@ await cashuService.initialize();
 const blossomService = new BlossomService(nostrService.signer);
 const executionService = new ExecutionService();
 
-// Announce where to reach this worker (NIP-65 inbox/outbox) and where it stores
-// logs (BUD-03 Blossom servers), so clients can route requests and fetch results.
+// Announce the worker: its profile (kind 0), where to reach it (NIP-65
+// inbox/outbox), and where it stores logs (BUD-03 Blossom servers). Profile and
+// relay list also go to the indexer relays so clients can discover the worker.
 try {
+  await nostrService.publishProfile();
+  console.log(`🪪 Published profile to outbox + ${INDEXER_RELAYS.length} indexer relays`);
   await nostrService.publishRelayList();
   console.log(`📡 Published relay list: ${READ_RELAYS.length} inbox, ${WRITE_RELAYS.length} outbox`);
   if (BLOSSOM_SERVERS.length) {
@@ -68,7 +72,7 @@ try {
     console.log(`🌸 Published Blossom server list: ${BLOSSOM_SERVERS.length} servers`);
   }
 } catch (error) {
-  console.error('⚠️  Failed to publish relay/Blossom lists:', error);
+  console.error('⚠️  Failed to publish worker metadata:', error);
 }
 
 await executionService.waitForSocket();
@@ -285,6 +289,14 @@ async function processJobRequest(request: JobRequest): Promise<void> {
   console.log(`\n📋 New job request: ${request.id.substring(0, 8)}...`);
   console.log(`   🔗 View job: https://loom.treegaze.com/job/${request.id}`);
   console.log(`   From: ${request.pubkey.substring(0, 16)}...`);
+  // Best-effort: resolve the customer's profile from the indexer relays (async,
+  // non-blocking) just for nicer logging.
+  nostrService.loadProfile(request.pubkey)
+    .then(p => {
+      const name = (p?.name || p?.display_name) as string | undefined;
+      if (name) console.log(`   👤 Customer: ${name}`);
+    })
+    .catch(() => {});
   console.log(`   Command: ${request.cmd} ${request.args.join(' ')}`);
   console.log(`   Stdin length: ${request.stdin.length} chars`);
   console.log(`   ENV vars: ${Object.keys(request.env).length}`);

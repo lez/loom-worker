@@ -1,18 +1,22 @@
 import { EventStore, mapEventsToStore, mapEventsToTimeline, withImmediateValueOrDefault } from "applesauce-core";
-import { setEncryptedContentEncryptionMethod } from "applesauce-core/helpers";
+import { setEncryptedContentEncryptionMethod, getInboxes } from "applesauce-core/helpers";
 import { RelayPool, onlyEvents } from "applesauce-relay";
+import { createAddressLoader, type AddressPointerLoader } from "applesauce-loaders/loaders";
 import { SimpleSigner } from "applesauce-signers";
 import { ActionRunner } from "applesauce-actions";
 import { SendWrappedMessage } from "applesauce-actions/actions";
 import { getPublicKey, nip19 } from "nostr-tools";
-import { Observable } from "rxjs";
+import { Observable, firstValueFrom, take, timeout } from "rxjs";
 import { distinct } from "rxjs/operators";
 import {
   NOSTR_PRIVATE_KEY,
   NOSTR_RELAYS,
   READ_RELAYS,
   WRITE_RELAYS,
-  RELAY_LIST
+  RELAY_LIST,
+  INDEXER_RELAYS,
+  WORKER_NAME,
+  WORKER_DESCRIPTION
 } from "../config/env.ts";
 import {
   KIND_JOB_REQUEST,
@@ -65,6 +69,7 @@ export class NostrService {
   public relayPool: RelayPool;
   public signer: InstanceType<typeof SimpleSigner>;
   private actions: ActionRunner;
+  private addressLoader: AddressPointerLoader;
   private pubkey: string;
   private privateKey: Uint8Array;
   private lastJobStatusIds: Map<string, { id: string, timestamp: number }> = new Map();
@@ -93,6 +98,17 @@ export class NostrService {
         this.relayPool.publish(relays || WRITE_RELAYS, event as any);
       }
     );
+
+    // Address loader for fetching other users' replaceable events (profile kind 0,
+    // relay list kind 10002). Falls back to indexer/lookup relays when a user's
+    // event isn't on our own relays. Loaded events flow into the event store.
+    this.addressLoader = createAddressLoader(this.relayPool, {
+      // @ts-ignore - EventStore satisfies the loader's store interface
+      eventStore: this.eventStore,
+      extraRelays: READ_RELAYS,
+      lookupRelays: INDEXER_RELAYS,
+    });
+
     console.log(`✅ Nostr service initialized`);
     console.log(`   Pubkey: ${this.pubkey}`);
     console.log(`   npub: ${nip19.npubEncode(this.pubkey)}`);
@@ -348,9 +364,35 @@ export class NostrService {
     return signed.id;
   }
 
+  /** Union of relays, de-duplicated (order preserved). */
+  private union(...lists: string[][]): string[] {
+    return [...new Set(lists.flat())];
+  }
+
+  /**
+   * Discovery targets: the worker's outbox plus the indexer/aggregator relays.
+   * Used to broadcast replaceable metadata (profile, relay list, blossom list)
+   * so clients can find the worker wherever they look.
+   */
+  private discoveryTargets(): string[] {
+    return this.union(NOSTR_RELAYS, INDEXER_RELAYS);
+  }
+
+  /**
+   * Publish the worker's profile (kind 0) to the outbox and indexer relays so
+   * clients see a name/description when browsing workers.
+   */
+  async publishProfile(): Promise<string> {
+    const content = JSON.stringify({ name: WORKER_NAME, about: WORKER_DESCRIPTION });
+    const signed = await this.signRawEvent({ kind: 0, content });
+    await this.relayPool.publish(this.discoveryTargets(), signed);
+    this.eventStore.add(signed);
+    return signed.id;
+  }
+
   /**
    * Publish the worker's NIP-65 relay list (kind 10002) — its inbox (read) and
-   * outbox (write) relays. Broadcast to every configured relay so clients can
+   * outbox (write) relays. Broadcast to outbox + indexer relays so clients can
    * discover where to send job requests and find the worker's events.
    */
   async publishRelayList(): Promise<string> {
@@ -358,21 +400,63 @@ export class NostrService {
       r.read && r.write ? ['r', r.url] : ['r', r.url, r.read ? 'read' : 'write']
     );
     const signed = await this.signRawEvent({ kind: KIND_RELAY_LIST, tags });
-    await this.relayPool.publish(NOSTR_RELAYS, signed);
+    await this.relayPool.publish(this.discoveryTargets(), signed);
     this.eventStore.add(signed);
     return signed.id;
   }
 
   /**
    * Publish the worker's Blossom server list (kind 10063, BUD-03) so clients
-   * know where the worker uploads job logs. Broadcast to all configured relays.
+   * know where the worker uploads job logs. Broadcast to outbox + indexers.
    */
   async publishBlossomServerList(servers: string[]): Promise<string> {
     const tags = servers.map(url => ['server', url]);
     const signed = await this.signRawEvent({ kind: KIND_BLOSSOM_SERVERS, tags });
-    await this.relayPool.publish(NOSTR_RELAYS, signed);
+    await this.relayPool.publish(this.discoveryTargets(), signed);
     this.eventStore.add(signed);
     return signed.id;
+  }
+
+  /**
+   * Load a user's replaceable event (e.g. kind 0 profile, kind 10002 relay list)
+   * via the address loader, checking our relays then the indexer/lookup relays.
+   * Returns undefined if not found within the timeout.
+   */
+  private async loadReplaceable(kind: number, pubkey: string): Promise<NostrEvent | undefined> {
+    try {
+      const event = await firstValueFrom(
+        this.addressLoader({ kind, pubkey }).pipe(take(1), timeout(3000))
+      );
+      return event as unknown as NostrEvent;
+    } catch {
+      return undefined; // not found, or timed out
+    }
+  }
+
+  /**
+   * Fetch and parse a user's profile (kind 0) metadata from the indexer relays.
+   * Returns the parsed metadata object, or undefined if unavailable.
+   */
+  async loadProfile(pubkey: string): Promise<Record<string, unknown> | undefined> {
+    const event = await this.loadReplaceable(0, pubkey);
+    if (!event) return undefined;
+    try {
+      return JSON.parse(event.content);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Resolve the relays to deliver an event addressed to `pubkey`: the user's
+   * NIP-65 inbox relays (from their kind 10002, looked up via indexers) unioned
+   * with the worker's own outbox — so it always reaches the recipient AND is on
+   * the worker's write relays.
+   */
+  async resolveDeliveryRelays(pubkey: string): Promise<string[]> {
+    const relayList = await this.loadReplaceable(KIND_RELAY_LIST, pubkey);
+    const inboxes = relayList ? getInboxes(relayList as any) : [];
+    return this.union(inboxes, WRITE_RELAYS);
   }
 
   /**
@@ -459,9 +543,13 @@ export class NostrService {
       ]
     });
 
+    // Deliver to the requester's NIP-65 inbox relays (looked up via indexers)
+    // AND the worker's own outbox, so the client receives their result.
+    const deliveryRelays = await this.resolveDeliveryRelays(jobRequestPubkey);
+
     // Publish to relays with detailed logging
-    const responses = await this.relayPool.publish(WRITE_RELAYS, signed);
-    
+    const responses = await this.relayPool.publish(deliveryRelays, signed);
+
     let successCount = 0;
     responses.forEach((response) => {
       if (response.ok) {
@@ -501,7 +589,9 @@ export class NostrService {
    * Publishes gift-wrapped events to the specified relays (or default relays).
    */
   async sendDirectMessage(recipientPubkey: string, content: string, relays?: string[]): Promise<void> {
-    const targetRelays = relays?.length ? relays : WRITE_RELAYS;
+    // Route to the recipient's NIP-65 inbox relays (union our outbox) unless the
+    // caller pinned specific relays.
+    const targetRelays = relays?.length ? relays : await this.resolveDeliveryRelays(recipientPubkey);
 
     // Ephemeral signer — random identity per message (NIP-59 privacy)
     const ephemeralActions = new ActionRunner(

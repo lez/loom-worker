@@ -106,6 +106,11 @@ export const WRITE_RELAYS = (() => {
   const w = RELAY_LIST.filter(e => e.write).map(e => e.url);
   return w.length ? w : NOSTR_RELAYS;
 })();
+// Indexer / lookup relays: aggregators used to discover other users' profiles
+// (kind 0) and relay lists (kind 10002), and to broadcast the worker's own
+// profile/relay-list for discoverability.
+const DEFAULT_INDEXER_RELAYS = ['wss://purplepag.es', 'wss://relay.nostr.band'];
+export const INDEXER_RELAYS = getStringList(yamlConfig.nostr?.indexer_relays, DEFAULT_INDEXER_RELAYS);
 
 // ---------------------------------------------------------------------------
 // Worker
