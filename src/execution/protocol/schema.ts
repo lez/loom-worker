@@ -12,7 +12,8 @@
  *   Worker  → execute
  *   Adapter → started → (stdout | stderr)* → completed | error
  *
- * @see docs/execution_adapters.md
+ * @see docs/adapter_protocol.md — human-readable wire specification
+ * @see docs/execution_adapters.md — adapter architecture & authoring guide
  */
 
 // ─────────────────────────────────────────────────────────────────────────────

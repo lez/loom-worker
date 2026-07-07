@@ -57,6 +57,10 @@ Tests in [`src/execution/protocol/schema_test.ts`](../src/execution/protocol/sch
 enforce the wire format contract and catch common bugs (snake_case vs
 camelCase, missing fields, malformed JSON).
 
+For the standalone wire specification — message catalog, field types,
+validation rules, and worker/adapter responsibilities — see
+[Adapter Protocol](./adapter_protocol.md).
+
 ### Socket Location
 
 Default: `/tmp/loom-adapter.sock`
