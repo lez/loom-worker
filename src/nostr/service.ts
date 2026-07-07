@@ -274,7 +274,8 @@ export class NostrService {
     minDuration: number,
     maxDuration: number,
     access: AccessAdvertisement,
-    geohash?: string
+    geohash?: string,
+    specs?: { cpu?: string; ram?: string; disk?: string }
   ): Promise<string> {
     // Only advertise a list's event id when the operator has opted in.
     const showWhitelistEvent = access.whitelistEnabled && access.advertiseWhitelistEvent;
@@ -296,6 +297,11 @@ export class NostrService {
       ...software.map(s => ['S', s.name, s.version, s.path]),
       // Architecture
       ['A', architecture],
+      // Machine specs, auto-detected from the VM, in k8s resource.Quantity form:
+      // cpu = whole cores ("8"); ram/disk = binary quantity ("12Gi", "25Gi").
+      ...(specs?.cpu ? [['cpu', specs.cpu]] : []),
+      ...(specs?.ram ? [['ram', specs.ram]] : []),
+      ...(specs?.disk ? [['disk', specs.disk]] : []),
       // Default shell
       ['default_shell', defaultShell],
       // Pricing format: ["price", "cashu", pricePerSecond, "sat", mint]

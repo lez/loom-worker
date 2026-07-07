@@ -55,7 +55,7 @@ nostr:
 worker:
   name: My Loom Worker
   description: "2vcpu, 4gb ram, 25gb nvme. Running docker, nix & act"
-  architecture: Linux/x86_64
+  # architecture, cpu, ram, disk are auto-detected from the VM (not configured)
   max_concurrent_jobs: 3
   min_duration: 20               # seconds — minimum billable time per job
   max_duration: 7200             # seconds — hard cap on job runtime

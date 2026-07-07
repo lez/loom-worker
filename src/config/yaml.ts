@@ -23,7 +23,6 @@ export interface YamlConfig {
   worker?: {
     name?: string;
     description?: string;
-    architecture?: string;
     max_concurrent_jobs?: number;
     min_duration?: number;
     max_duration?: number;
