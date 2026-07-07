@@ -42,7 +42,7 @@ nano data/config.yml
 
 ### Configuration
 
-Loom Worker uses a YAML config file. By default it loads `./data/config.yml`, or set `LOOM_CONFIG=/path/to/your.yml` to use a different file. Environment variables override any YAML value.
+Loom Worker is configured entirely by a YAML config file — there are no environment-variable overrides. By default it loads `./data/config.yml`; set `LOOM_CONFIG=/path/to/your.yml` to point at a different file (this only chooses the file location, not any setting).
 
 ```yaml
 nostr:
@@ -61,10 +61,15 @@ worker:
   max_duration: 7200             # seconds — hard cap on job runtime
   # geohash: u4pruydqqvj        # optional: advertise approximate location
 
-whitelist:
+whitelist:                       # who may use the worker at all (these users pay)
   enabled: true
   event_id: naddr1...            # naddr/nevent of the NIP-51 list
-  free_service: false            # whether to run jobs free of charge for whitelisted users. If true, `pricing`, `mints`, and `payout` sections are ignored.
+  advertise_event_id: false      # opt-in: publish the list naddr so users can check membership
+
+freelist:                        # npubs that run jobs free of charge (no payment)
+  enabled: false
+  event_id: naddr1...            # naddr/nevent of the NIP-51 list
+  advertise_event_id: false      # opt-in: publish the list naddr so users can check membership
 
 pricing:
   metric: second                 # billing unit, applied globally
@@ -122,7 +127,7 @@ The adapter protocol uses line-delimited JSON:
 1. Worker sends an `execute` message with `identifier`, `cmd`, `args`, `stdin`, and `env`
 2. Adapter streams back `started`, `stdout`, `stderr`, and `completed` (or `error`) messages
 
-Set `EXECUTION_ADAPTER=unix:///path/to/socket` to use a custom socket path.
+Set `execution.adapter: unix:///path/to/socket` in the config to use a custom socket path.
 
 See `docs/execution_adapters.md` for the full protocol specification.
 
@@ -148,20 +153,26 @@ See `docs/execution_adapters.md` for the full protocol specification.
 - **5100**: Job Request
 - **5101**: Job Result / Cancellation
 
-## Free or paid workers
+## Access lists (whitelist & freelist)
 
-- Use `whitelist.free_service` to enable payment-free mode.
-- Configuration values related to payment can be omitted if free service is enabled.
+Two independent NIP-51 pubkey lists control access and pricing:
+
+- **whitelist** — who may use the worker at all. When enabled, only listed pubkeys can submit jobs, and they pay the advertised price.
+- **freelist** — npubs that run jobs free of charge. A freelist member is always allowed (even if not on the whitelist) and skips payment; jobs are capped at `max_duration`.
+
+Payment config (`pricing`, `mints`, `payout`) is always required — paying users still pay regardless of the freelist. To run a purely free community worker, put everyone on the freelist and disable the whitelist.
+
+The advertisement always carries `is_whitelisted` (true/false) so clients know whether access is gated. Each list's `naddr` is only advertised when the operator sets `advertise_event_id: true`, letting users check their own membership.
 
 ## Security
 
-### Whitelist
+### Whitelist / Freelist
 
-- Enabled by default
-- Uses NIP-51 lists for access control
-- Whitelist is part of the advertisement event; clients can discover the whitelisted users and whether they can run jobs without payment
+- Whitelist enabled by default
+- Uses NIP-51 lists for access control and free-tier membership
+- `is_whitelisted` is advertised; list `naddr`s are advertised only when opted in
 - Real-time updates via Nostr subscription
-- Only whitelisted pubkeys can submit jobs
+- Only whitelisted (or freelisted) pubkeys can submit jobs
 
 ### Payment Validation
 

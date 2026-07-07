@@ -1,33 +1,41 @@
 import { EventStore } from "applesauce-core";
 import { Observable } from "rxjs";
 
+/**
+ * A Nostr NIP-51 pubkey list (kind:pubkey[:d_tag]) that continuously syncs
+ * from a replaceable event. Used for both the paid-access whitelist and the
+ * free-of-charge freelist — the `label` distinguishes them in logs.
+ */
 export class WhitelistService {
   private enabled: boolean;
   private eventAddress: string; // format: kind:pubkey:d_tag
   private eventStore: EventStore;
+  private label: string;
   private whitelistedPubkeys: Set<string> = new Set();
 
   constructor(
     enabled: boolean,
     eventAddress: string,
-    eventStore: EventStore
+    eventStore: EventStore,
+    label: string = 'Whitelist'
   ) {
     this.enabled = enabled;
     this.eventAddress = eventAddress;
     this.eventStore = eventStore;
+    this.label = label;
 
     if (!enabled) {
-      console.log('⚠️  Whitelist is DISABLED - all pubkeys will be accepted');
+      console.log(`⚠️  ${this.label} is DISABLED`);
       return;
     }
 
     if (!eventAddress) {
-      throw new Error('WHITELIST_EVENT_ID must be provided when whitelist is enabled');
+      throw new Error(`${this.label} event id must be provided when ${this.label.toLowerCase()} is enabled`);
     }
 
     // Event address will be parsed by NostrService.subscribeToWhitelist()
     // We just store it as-is for reference
-    console.log(`✅ Whitelist enabled: ${this.eventAddress}`);
+    console.log(`✅ ${this.label} enabled: ${this.eventAddress}`);
   }
 
   /**
@@ -50,7 +58,7 @@ export class WhitelistService {
       this.updateWhitelist(event);
     });
 
-    console.log('👂 Subscribed to whitelist updates');
+    console.log(`👂 Subscribed to ${this.label.toLowerCase()} updates`);
   }
 
   /**
@@ -64,7 +72,7 @@ export class WhitelistService {
       }
 
       // Log event details for debugging
-      console.log(`📋 Processing whitelist event:`);
+      console.log(`📋 Processing ${this.label.toLowerCase()} event:`);
       console.log(`   Event ID: ${event.id.substring(0, 16)}...`);
       console.log(`   Created: ${new Date(event.created_at * 1000).toISOString()}`);
       console.log(`   Kind: ${event.kind}`);
@@ -78,20 +86,20 @@ export class WhitelistService {
       this.whitelistedPubkeys = new Set(pubkeys);
       
       if (previousSize === 0) {
-        console.log(`   Status: Whitelist loaded with ${pubkeys.length} pubkeys`);
+        console.log(`   Status: ${this.label} loaded with ${pubkeys.length} pubkeys`);
       } else if (previousSize !== pubkeys.length) {
-        console.log(`   Status: Whitelist updated: ${previousSize} → ${pubkeys.length} pubkeys`);
+        console.log(`   Status: ${this.label} updated: ${previousSize} → ${pubkeys.length} pubkeys`);
       } else {
-        console.log(`   Status: Whitelist refreshed (same ${pubkeys.length} pubkeys)`);
+        console.log(`   Status: ${this.label} refreshed (same ${pubkeys.length} pubkeys)`);
       }
     } catch (error) {
-      console.error('❌ Failed to update whitelist:', error);
+      console.error(`❌ Failed to update ${this.label.toLowerCase()}:`, error);
     }
   }
 
   /**
-   * Check if a pubkey is whitelisted
-   * Uses the latest known version from the subscription
+   * Access-control check: is this pubkey allowed?
+   * A disabled list allows all (used by the paid-access whitelist).
    */
   isWhitelisted(pubkey: string): boolean {
     if (!this.enabled) {
@@ -99,6 +107,15 @@ export class WhitelistService {
     }
 
     return this.whitelistedPubkeys.has(pubkey);
+  }
+
+  /**
+   * Membership check: is this pubkey actually on the list?
+   * Unlike isWhitelisted(), a disabled list matches nobody — used by the
+   * freelist, where "disabled" must NOT make every job free.
+   */
+  isListed(pubkey: string): boolean {
+    return this.enabled && this.whitelistedPubkeys.has(pubkey);
   }
 
   /**

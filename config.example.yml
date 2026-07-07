@@ -17,13 +17,15 @@ worker:
   max_concurrent_jobs: 3
   min_duration: 20               # seconds — minimum billable time per job
   max_duration: 7200             # seconds — hard cap on job runtime
+  advertisement_interval: 60     # seconds between advertisement republishes
 
   # geohash: u4pruydqqvj        # optional: advertise approximate location
 
 pricing:
   metric: second                 # billing unit, applied globally across all mints
 
-# Note: if you want to run a free worker for a community, see whitelist.free_service config option.
+# Note: to let specific npubs run jobs free of charge, add them to the freelist below.
+# Payment config (pricing, mints, payout) is always required — paying users still pay.
 mints:
   - url: https://mint.minibits.cash/Bitcoin
     price: 0.1                   # sats per second; required per mint
@@ -45,13 +47,28 @@ payout:
   fee_wiggle_percent: 2.0        # % of payout pool reserved as buffer for lightning fees
 
 blossom:
+  # Servers tried in order; first success wins. Use hosts that accept arbitrary
+  # blobs (text logs) — media-only hosts (e.g. blossom.band) reject stdout logs.
   servers:
-    - https://cdn.sovbit.host/
+    - https://cdn.hzrd149.com
+    - https://nostrcheck.me
+    - https://24242.io
+  max_retries: 3                 # download retry attempts
+  retry_delay_ms: 1000           # delay between retries (ms)
 
+# whitelist — who may use the worker at all (these users pay).
 whitelist:
   enabled: true
   event_id: naddr1...            # naddr/nevent of the NIP-51 list to use as whitelist
-  free_service: false            # if true, whitelist members don't need any payment and  pricing, mints, and payout sections are ignored.
+  advertise_event_id: false      # opt-in: publish the list naddr in the advertisement so users can check membership
+
+# freelist — npubs that run jobs free of charge (no payment required).
+# A freelist member is always allowed, even if not on the whitelist.
+freelist:
+  enabled: false
+  event_id: naddr1...            # naddr/nevent of the NIP-51 list to use as freelist
+  advertise_event_id: false      # opt-in: publish the list naddr in the advertisement so users can check membership
+  timeout: 10800                 # max runtime (seconds) for free jobs; free jobs carry no payment to cap them. Default 3h.
 
 software:
   - name: docker
@@ -83,3 +100,4 @@ execution:
   default_shell: bash
   workspace_dir: ./workspace
   cleanup_after_job: true
+  # adapter: unix:///tmp/loom/adapter.sock   # execution adapter socket (default shown)

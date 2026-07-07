@@ -25,10 +25,14 @@ import {
   GEOHASH,
   WHITELIST_ENABLED,
   WHITELIST_EVENT_ID,
-  WHITELIST_FREE_SERVICE
+  WHITELIST_ADVERTISE_EVENT_ID,
+  FREELIST_ENABLED,
+  FREELIST_EVENT_ID,
+  FREELIST_ADVERTISE_EVENT_ID,
+  FREELIST_TIMEOUT,
+  ADVERTISEMENT_INTERVAL_MS
 } from "./src/config/env.ts";
 import {
-  ADVERTISEMENT_INTERVAL_MS,
   STATUS_QUEUED,
   STATUS_RUNNING,
   STATUS_COMPLETED,
@@ -53,33 +57,60 @@ const executionService = new ExecutionService();
 await executionService.waitForSocket();
 const payoutService = new PayoutService(cashuService, nostrService, databaseService);
 
-// Initialize whitelist service
+// Initialize whitelist service (paid access control)
 const whitelistService = new WhitelistService(
   WHITELIST_ENABLED,
   WHITELIST_EVENT_ID,
-  nostrService.eventStore
+  nostrService.eventStore,
+  'Whitelist'
+);
+
+// Initialize freelist service (pubkeys that run jobs free of charge)
+const freelistService = new WhitelistService(
+  FREELIST_ENABLED,
+  FREELIST_EVENT_ID,
+  nostrService.eventStore,
+  'Freelist'
 );
 
 // Subscribe to whitelist updates if enabled
 if (WHITELIST_ENABLED) {
   console.log('⏳ Loading whitelist...');
   const whitelist$ = nostrService.subscribeToWhitelist(WHITELIST_EVENT_ID);
-  
+
   // Subscribe to continuous updates
   whitelistService.subscribeToWhitelist(whitelist$);
-  
+
   try {
     // Wait for the first whitelist event to ensure we have initial data
     await firstValueFrom(whitelist$);
-    
+
     console.log(`✅ Whitelist loaded: ${whitelistService.getWhitelistSize()} pubkeys`);
-    if (WHITELIST_FREE_SERVICE) console.log(`✅ Service is free of charge for whitelisted pubkeys.`)
   } catch (error) {
     console.error('❌ Failed to load initial whitelist:', error);
     console.warn('⚠️  Continuing without initial whitelist (will update if events arrive)...');
   }
 } else {
   console.log('⚠️  Whitelist is DISABLED - all pubkeys will be accepted');
+}
+
+// Subscribe to freelist updates if enabled
+if (FREELIST_ENABLED) {
+  console.log('⏳ Loading freelist...');
+  const freelist$ = nostrService.subscribeToWhitelist(FREELIST_EVENT_ID);
+
+  // Subscribe to continuous updates
+  freelistService.subscribeToWhitelist(freelist$);
+
+  try {
+    // Wait for the first freelist event to ensure we have initial data
+    await firstValueFrom(freelist$);
+
+    console.log(`✅ Freelist loaded: ${freelistService.getWhitelistSize()} pubkeys (run jobs free of charge)`);
+  } catch (error) {
+    console.error('❌ Failed to load initial freelist:', error);
+    console.warn('⚠️  Continuing without initial freelist (will update if events arrive)...');
+  }
 }
 
 // Job queue
@@ -145,8 +176,10 @@ function parseJobRequest(event: any, nostrService: NostrService): JobRequest | n
     // Stdin data is in content (can be empty string)
     const stdin = event.content || '';
 
-    if (!workerPubkey || !cmd || (!WHITELIST_FREE_SERVICE && !paymentToken)) {
-      console.error(`Invalid job request: missing required fields (p, cmd${WHITELIST_FREE_SERVICE?'':', payment'}) when payments are enabled)`);
+    // Payment presence is validated per-request in processJobRequest, since
+    // whether payment is required depends on freelist membership.
+    if (!workerPubkey || !cmd) {
+      console.error('Invalid job request: missing required fields (p, cmd)');
       return null;
     }
 
@@ -187,19 +220,25 @@ async function processJobRequest(request: JobRequest): Promise<void> {
   console.log(`   ENV vars: ${Object.keys(request.env).length}`);
   console.log(`   Secrets: ${Object.keys(request.secrets).length}`);
 
-  // Check whitelist
-  if (whitelistService.isEnabled()) {
+  // Freelist members run jobs free of charge; everyone else pays.
+  const isFree = freelistService.isListed(request.pubkey);
+  if (isFree) {
+    console.log(`   🆓 Pubkey on freelist — running free of charge`);
+  }
+
+  // Check whitelist (paid access). Freelist members are always allowed.
+  if (whitelistService.isEnabled() && !isFree) {
     const isWhitelisted = whitelistService.isWhitelisted(request.pubkey);
-    
+
     if (!isWhitelisted) {
       console.log(`   ❌ Pubkey not whitelisted: ${request.pubkey.substring(0, 16)}...`);
-      
+
       await nostrService.publishJobStatus(
         request.id,
         STATUS_FAILED,
         'Pubkey not whitelisted for this worker'
       );
-      
+
       await nostrService.publishJobResult(
         request.id,
         request.pubkey,
@@ -213,13 +252,37 @@ async function processJobRequest(request: JobRequest): Promise<void> {
       );
       return;
     }
-    
+
     console.log(`   ✅ Pubkey whitelisted`);
   }
 
   let paidAmount: number = 0;
   let mintUrl: string = '';
-  if (!WHITELIST_FREE_SERVICE) {
+  if (!isFree) {
+    // A paying request must carry a payment token
+    if (!request.paymentToken) {
+      console.log(`   ❌ Missing payment token`);
+
+      await nostrService.publishJobStatus(
+        request.id,
+        STATUS_FAILED,
+        'Missing payment token'
+      );
+
+      await nostrService.publishJobResult(
+        request.id,
+        request.pubkey,
+        false,
+        1,
+        0,
+        '',
+        '',
+        undefined,
+        'Missing payment token'
+      );
+      return;
+    }
+
     // Validate and redeem payment
     try {
       ({ amount: paidAmount, mintUrl } = await cashuService.redeemToken(request.paymentToken));
@@ -306,6 +369,7 @@ async function processJobRequest(request: JobRequest): Promise<void> {
     id: request.id,
     request,
     status: STATUS_QUEUED,
+    free: isFree,
     paidAmount,
     mintUrl,
   };
@@ -348,10 +412,10 @@ async function executeJob(job: Job): Promise<void> {
       console.warn(`   ⚠️  Failed to publish running status:`, error);
     });
 
-    const mintConfig = WHITELIST_FREE_SERVICE ? undefined : getMintConfig(job.mintUrl!);
-    const maxExecutionSeconds = mintConfig
-      ? calculateMaxExecutionTime(job.paidAmount || 0, mintConfig.price)
-      : MAX_DURATION;
+    const mintConfig = getMintConfig(job.mintUrl!);
+    const maxExecutionSeconds = job.free
+      ? FREELIST_TIMEOUT
+      : calculateMaxExecutionTime(job.paidAmount || 0, mintConfig.price);
 
     // Merge secrets with environment variables
     // Secrets take precedence if there's a key conflict
@@ -382,7 +446,7 @@ async function executeJob(job: Job): Promise<void> {
     if (job.paidAmount) {
       // Calculate actual cost (charge at least MIN_DURATION)
       const billableDuration = Math.max(job.duration, MIN_DURATION);
-      const actualCost = Math.ceil(mintConfig!.price * billableDuration);
+      const actualCost = Math.ceil(mintConfig.price * billableDuration);
       console.log(`   💰 Actual cost: ${actualCost} sats for ${billableDuration}s (min: ${MIN_DURATION}s)`);
 
       // Calculate change (round down to whole number)
@@ -443,11 +507,11 @@ async function executeJob(job: Job): Promise<void> {
     if (job.status === STATUS_FAILED) {
       if (job.exitCode === 124) {
         // Timeout error - exit code 124 is standard for timeout
-        const maxExecutionSeconds = mintConfig
-          ? calculateMaxExecutionTime(job.paidAmount || 0, mintConfig.price)
-          : MAX_DURATION;
-        errorMessage = WHITELIST_FREE_SERVICE
-          ? `Job exceeded maximum execution time of ${maxExecutionSeconds}s.`
+        const maxExecutionSeconds = job.free
+          ? FREELIST_TIMEOUT
+          : calculateMaxExecutionTime(job.paidAmount || 0, mintConfig.price);
+        errorMessage = job.free
+          ? `Job exceeded the free-tier maximum execution time of ${maxExecutionSeconds}s.`
           : `Job exceeded maximum execution time of ${maxExecutionSeconds}s. Insufficient payment provided - please increase payment amount to allow longer execution.`;
       } else {
         errorMessage = `Command failed with exit code ${job.exitCode}`;
@@ -478,8 +542,7 @@ async function executeJob(job: Job): Promise<void> {
 
     // Calculate change even for exception failures (round down to whole number)
     const billableDuration = Math.max(job.duration, MIN_DURATION);
-    const mintConfig = WHITELIST_FREE_SERVICE ? undefined : getMintConfig(job.mintUrl!);
-    const actualCost = mintConfig ? Math.ceil(mintConfig.price * billableDuration) : 0;
+    const actualCost = job.paidAmount ? Math.ceil(getMintConfig(job.mintUrl!).price * billableDuration) : 0;
     const paidAmount = job.paidAmount || 0;
     const changeAmount = Math.floor(paidAmount - actualCost);
     
@@ -521,12 +584,10 @@ async function executeJob(job: Job): Promise<void> {
     }
     currentQueueDepth--;
 
-    if (!WHITELIST_FREE_SERVICE) {
-      // Trigger payout check after each job completes
-      payoutService.checkAndExecutePayout(jobQueue).catch(err => {
-        console.error('[payout] Error during payout check:', err);
-      });
-    }
+    // Trigger payout check after each job completes
+    payoutService.checkAndExecutePayout(jobQueue).catch(err => {
+      console.error('[payout] Error during payout check:', err);
+    });
   }
 }
 
@@ -549,9 +610,15 @@ async function advertise(): Promise<void> {
       METRIC,
       MIN_DURATION,
       MAX_DURATION,
-      WHITELIST_ENABLED,
-      WHITELIST_EVENT_ID,
-      WHITELIST_FREE_SERVICE,
+      {
+        whitelistEnabled: WHITELIST_ENABLED,
+        whitelistEventId: WHITELIST_EVENT_ID,
+        advertiseWhitelistEvent: WHITELIST_ADVERTISE_EVENT_ID,
+        freelistEnabled: FREELIST_ENABLED,
+        freelistEventId: FREELIST_EVENT_ID,
+        advertiseFreelistEvent: FREELIST_ADVERTISE_EVENT_ID,
+        freelistTimeout: FREELIST_TIMEOUT
+      },
       GEOHASH || undefined
     );
     console.log(`📢 Advertisement published (queue: ${currentQueueDepth}/${MAX_CONCURRENT_JOBS})`);
@@ -591,9 +658,7 @@ async function main() {
 
     // Set up periodic advertisement
     setInterval(advertise, ADVERTISEMENT_INTERVAL_MS);
-    if (!WHITELIST_FREE_SERVICE) {
-      setInterval(async () => { const b = await cashuService.getAllBalances(); console.log(`💰 Balances: ${[...b.entries()].map(([u, v]) => `${v} sats @ ${new URL(u).hostname}`).join(' | ')}`); }, 60_000);
-    }
+    setInterval(async () => { const b = await cashuService.getAllBalances(); console.log(`💰 Balances: ${[...b.entries()].map(([u, v]) => `${v} sats @ ${new URL(u).hostname}`).join(' | ')}`); }, 60_000);
 
     console.log(`\n✅ Loom worker is running`);
     console.log(`   Pubkey: ${nostrService.getPublicKey()}`);
@@ -601,17 +666,14 @@ async function main() {
     console.log(`   Relays: ${NOSTR_RELAYS.join(', ')}`);
     console.log(`   Max Jobs: ${MAX_CONCURRENT_JOBS}`);
     console.log(`   Whitelist: ${WHITELIST_ENABLED ? 'ENABLED' : 'DISABLED'}`);
-    if (!WHITELIST_FREE_SERVICE) {
-      const initBalances = await cashuService.getAllBalances();
-      console.log(`💰 Balances: ${[...initBalances.entries()].map(([u, v]) => `${v} sats @ ${new URL(u).hostname}`).join(' | ')}`);
-    }
+    console.log(`   Freelist: ${FREELIST_ENABLED ? 'ENABLED' : 'DISABLED'}`);
+    const initBalances = await cashuService.getAllBalances();
+    console.log(`💰 Balances: ${[...initBalances.entries()].map(([u, v]) => `${v} sats @ ${new URL(u).hostname}`).join(' | ')}`);
 
-    if (!WHITELIST_FREE_SERVICE) {
-      // Check for payouts on startup (recover incomplete or trigger if threshold already met)
-      payoutService.checkAndExecutePayout(jobQueue).catch(err => {
-        console.error('[payout] Error during startup payout check:', err);
-      });
-    }
+    // Check for payouts on startup (recover incomplete or trigger if threshold already met)
+    payoutService.checkAndExecutePayout(jobQueue).catch(err => {
+      console.error('[payout] Error during startup payout check:', err);
+    });
 
     console.log(`\n👂 Listening for job requests...\n`);
 

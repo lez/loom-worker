@@ -40,6 +40,22 @@ export interface SoftwareInfo {
   path: string;
 }
 
+/**
+ * Access policy advertised alongside the worker's capabilities.
+ * `is_whitelisted` always signals whether access is gated. The list event
+ * ids are only advertised when the operator opts in, so users can check
+ * their own membership.
+ */
+export interface AccessAdvertisement {
+  whitelistEnabled: boolean;
+  whitelistEventId: string;
+  advertiseWhitelistEvent: boolean;
+  freelistEnabled: boolean;
+  freelistEventId: string;
+  advertiseFreelistEvent: boolean;
+  freelistTimeout: number; // max runtime (seconds) for free jobs
+}
+
 export class NostrService {
   public eventStore: EventStore;
   public relayPool: RelayPool;
@@ -257,20 +273,22 @@ export class NostrService {
     metric: string | undefined,
     minDuration: number,
     maxDuration: number,
-    whitelistEnabled: boolean,
-    whitelistEventId: string,
-    whitelistFreeService: boolean,
+    access: AccessAdvertisement,
     geohash?: string
   ): Promise<string> {
+    // Only advertise a list's event id when the operator has opted in.
+    const showWhitelistEvent = access.whitelistEnabled && access.advertiseWhitelistEvent;
+    const showFreelistEvent = access.freelistEnabled && access.advertiseFreelistEvent;
+
     const content = JSON.stringify({
       name,
       description,
       max_concurrent_jobs: maxConcurrentJobs,
       current_queue_depth: currentQueueDepth,
-      ...(whitelistEnabled ? {
-        whitelist_event: whitelistEventId,
-        whitelist_free_service: whitelistFreeService
-      } : {})
+      is_whitelisted: access.whitelistEnabled,
+      ...(showWhitelistEvent ? { whitelist_event: access.whitelistEventId } : {}),
+      ...(access.freelistEnabled ? { freelist_timeout: access.freelistTimeout } : {}),
+      ...(showFreelistEvent ? { freelist_event: access.freelistEventId } : {})
     });
 
     const tags: string[][] = [
@@ -288,10 +306,11 @@ export class NostrService {
       ] : []),
       ['min_duration', minDuration.toString()],
       ['max_duration', maxDuration.toString()],
-      ...(whitelistEnabled ? [
-        ['whitelist_event', whitelistEventId],
-        ['whitelist_free_service', whitelistFreeService.toString()]
-      ] : [])
+      // Signal whether access is gated; the event id itself is opt-in.
+      ['is_whitelisted', access.whitelistEnabled.toString()],
+      ...(showWhitelistEvent ? [['whitelist_event', access.whitelistEventId]] : []),
+      ...(access.freelistEnabled ? [['freelist_timeout', access.freelistTimeout.toString()]] : []),
+      ...(showFreelistEvent ? [['freelist_event', access.freelistEventId]] : [])
     ];
 
     // Add geohash if provided

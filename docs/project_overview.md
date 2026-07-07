@@ -9,9 +9,9 @@ Loom Worker is a compute worker node for the Loom generic compute marketplace. I
 Loom Worker provides compute-as-a-service by:
 
 1. **Advertising Capabilities** - Broadcasts available software, pricing, capacity, and whitelist policy to the Nostr network
-2. **Accepting Jobs** - Receives and validates job requests with Cashu payment verification or whitelisted user list
+2. **Accepting Jobs** - Receives and validates job requests with Cashu payment verification, or free of charge for freelisted pubkeys
 3. **Executing Commands** - Runs arbitrary commands with stdin, arguments, and environment variables
-4. **Managing Resources** - Enforces execution time limits based on payment amount or fixed configuration
+4. **Managing Resources** - Enforces execution time limits from payment amount, or `MAX_DURATION` for free jobs
 5. **Returning Results** - Uploads output logs to Blossom and publishes results to Nostr
 6. **Handling Payments** - Redeems prepayments and issues change tokens for unused compute time
 
@@ -20,7 +20,7 @@ Loom Worker provides compute-as-a-service by:
 - **Decentralized Operation** - No central coordination; operates autonomously on Nostr
 - **Flexible Execution** - Pluggable backend system (shell, Docker, VMs, etc.)
 - **Pay-Per-Second Billing** - Charges only for actual execution time with minimum duration
-- **Free-Service Mode** - Run the worker for free based on user whitelist
+- **Free Tier** - A separate freelist of npubs that run jobs free of charge alongside paying users
 - **Automatic Change** - Returns unused funds as Cashu tokens
 - **Whitelist Support** - Optional pubkey whitelisting for access control
 - **Real-Time Status** - Publishes live status updates during job execution

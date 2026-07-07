@@ -28,6 +28,7 @@ export interface YamlConfig {
     min_duration?: number;
     max_duration?: number;
     geohash?: string;
+    advertisement_interval?: number; // seconds between advertisement republishes
   };
   pricing?: {
     price?: number;
@@ -41,11 +42,19 @@ export interface YamlConfig {
   };
   blossom?: {
     servers?: string[];
+    max_retries?: number;     // download retry attempts; default 3
+    retry_delay_ms?: number;  // delay between retries in ms; default 1000
   };
   whitelist?: {
     enabled?: boolean;
     event_id?: string;
-    free_service?: boolean;
+    advertise_event_id?: boolean; // opt-in: publish the list naddr so users can check membership
+  };
+  freelist?: {
+    enabled?: boolean;
+    event_id?: string;
+    advertise_event_id?: boolean; // opt-in: publish the list naddr so users can check membership
+    timeout?: number;             // max runtime (seconds) for free jobs; default 10800 (3h)
   };
   software?: Array<{
     name: string;
@@ -56,6 +65,7 @@ export interface YamlConfig {
     default_shell?: string;
     workspace_dir?: string;
     cleanup_after_job?: boolean;
+    adapter?: string;           // adapter socket, e.g. "unix:///tmp/loom/adapter.sock"
   };
 }
 

@@ -1,13 +1,17 @@
-import { load } from "jsr:@std/dotenv";
 import { resolve } from "@std/path";
 import { nip19 } from "nostr-tools";
-import { DEFAULT_RELAYS } from "./constants.ts";
 import { loadYamlConfig, type YamlConfig } from "./yaml.ts";
 
-// Load .env file into Deno.env
-await load({ export: true });
+// Fallback relays used only when config.yml sets no nostr.relays.
+const DEFAULT_RELAYS = [
+  'wss://relay.damus.io',
+  'wss://relay.primal.net',
+  'wss://nos.lol',
+];
 
-// Load YAML config file (path from env or default)
+// All worker configuration comes from the YAML config file — there are no
+// environment-variable overrides. LOOM_CONFIG only chooses WHERE that file
+// lives; it is not itself a setting.
 const CONFIG_FILE = resolve(Deno.env.get('LOOM_CONFIG') ?? './data/config.yml');
 const yamlConfig: YamlConfig = await loadYamlConfig(CONFIG_FILE);
 
@@ -16,59 +20,40 @@ if (Object.keys(yamlConfig).length > 0) {
 }
 
 // ---------------------------------------------------------------------------
-// Helpers — priority: env var > YAML value > hardcoded default
+// Helpers — priority: YAML value > hardcoded default
 // ---------------------------------------------------------------------------
 
-function get(envKey: string, yamlValue: string | undefined, defaultValue?: string): string {
-  const env = Deno.env.get(envKey);
-  if (env) return env;
+function requireString(yamlValue: string | undefined, key: string): string {
   if (yamlValue !== undefined && yamlValue !== '') return yamlValue;
-  if (defaultValue !== undefined) return defaultValue;
-  throw new Error(`Missing required config: set ${envKey} env var or configure it in ${CONFIG_FILE}`);
+  throw new Error(`Missing required config: set ${key} in ${CONFIG_FILE}`);
 }
 
-function getNumber(envKey: string, yamlValue: number | undefined, defaultValue: number): number {
-  const env = Deno.env.get(envKey);
-  if (env) return parseInt(env, 10);
-  if (yamlValue !== undefined) return yamlValue;
-  return defaultValue;
+function getString(yamlValue: string | undefined, defaultValue: string): string {
+  return yamlValue !== undefined && yamlValue !== '' ? yamlValue : defaultValue;
 }
 
-function getFloat(envKey: string, yamlValue: number | undefined, defaultValue: number): number {
-  const env = Deno.env.get(envKey);
-  if (env) return parseFloat(env);
-  if (yamlValue !== undefined) return yamlValue;
-  return defaultValue;
+function getNumber(yamlValue: number | undefined, defaultValue: number): number {
+  return yamlValue !== undefined ? yamlValue : defaultValue;
 }
 
-function getBoolean(envKey: string, yamlValue: boolean | undefined, defaultValue: boolean): boolean {
-  const env = Deno.env.get(envKey);
-  if (env) return env.toLowerCase() === 'true';
-  if (yamlValue !== undefined) return yamlValue;
-  return defaultValue;
+function getBoolean(yamlValue: boolean | undefined, defaultValue: boolean): boolean {
+  return yamlValue !== undefined ? yamlValue : defaultValue;
 }
 
-function getStringList(
-  envKey: string,
-  yamlValue: string[] | undefined,
-  defaultValue: string[]
-): string[] {
-  const env = Deno.env.get(envKey);
-  if (env) return env.split(',').map(s => s.trim()).filter(Boolean);
-  if (yamlValue?.length) return yamlValue;
-  return defaultValue;
+function getStringList(yamlValue: string[] | undefined, defaultValue: string[]): string[] {
+  return yamlValue?.length ? yamlValue : defaultValue;
 }
 
 // ---------------------------------------------------------------------------
 // Nostr
 // ---------------------------------------------------------------------------
 export const NOSTR_PRIVATE_KEY = (() => {
-  const key = get('NOSTR_PRIVATE_KEY', yamlConfig.nostr?.private_key);
+  const key = requireString(yamlConfig.nostr?.private_key, 'nostr.private_key');
 
   // Accept nsec1... bech32 format
   if (key.startsWith('nsec1')) {
     if (!/^nsec1[023456789acdefghjklmnpqrstuvwxyz]{58}$/.test(key)) {
-      throw new Error(`Invalid NOSTR_PRIVATE_KEY: nsec must be 63 characters (nsec1 + 58 bech32 chars). Check ${CONFIG_FILE}`);
+      throw new Error(`Invalid nostr.private_key: nsec must be 63 characters (nsec1 + 58 bech32 chars). Check ${CONFIG_FILE}`);
     }
     return key;
   }
@@ -79,37 +64,52 @@ export const NOSTR_PRIVATE_KEY = (() => {
   }
 
   throw new Error(
-    `Invalid NOSTR_PRIVATE_KEY: must be an nsec1... bech32 string or 64-char hex string. Check ${CONFIG_FILE}`
+    `Invalid nostr.private_key: must be an nsec1... bech32 string or 64-char hex string. Check ${CONFIG_FILE}`
   );
 })();
-export const NOSTR_RELAYS = getStringList('NOSTR_RELAYS', yamlConfig.nostr?.relays, DEFAULT_RELAYS);
+export const NOSTR_RELAYS = getStringList(yamlConfig.nostr?.relays, DEFAULT_RELAYS);
 
 // ---------------------------------------------------------------------------
 // Worker
 // ---------------------------------------------------------------------------
-export const WORKER_NAME = get('WORKER_NAME', yamlConfig.worker?.name, 'Loom Worker');
-export const WORKER_DESCRIPTION = get('WORKER_DESCRIPTION', yamlConfig.worker?.description, 'Generic compute worker');
-export const WORKER_ARCHITECTURE = get('WORKER_ARCHITECTURE', yamlConfig.worker?.architecture, 'linux/amd64');
-export const MAX_CONCURRENT_JOBS = getNumber('MAX_CONCURRENT_JOBS', yamlConfig.worker?.max_concurrent_jobs, 3);
-export const MIN_DURATION = getNumber('MIN_DURATION', yamlConfig.worker?.min_duration, 10);
-export const MAX_DURATION = getNumber('MAX_DURATION', yamlConfig.worker?.max_duration, 3600);
-export const GEOHASH = get('GEOHASH', yamlConfig.worker?.geohash, '');
+export const WORKER_NAME = getString(yamlConfig.worker?.name, 'Loom Worker');
+export const WORKER_DESCRIPTION = getString(yamlConfig.worker?.description, 'Generic compute worker');
+export const WORKER_ARCHITECTURE = getString(yamlConfig.worker?.architecture, 'linux/amd64');
+export const MAX_CONCURRENT_JOBS = getNumber(yamlConfig.worker?.max_concurrent_jobs, 3);
+export const MIN_DURATION = getNumber(yamlConfig.worker?.min_duration, 10);
+export const MAX_DURATION = getNumber(yamlConfig.worker?.max_duration, 3600);
+export const GEOHASH = getString(yamlConfig.worker?.geohash, '');
+// Seconds between advertisement republishes → exported as milliseconds.
+export const ADVERTISEMENT_INTERVAL_MS = getNumber(yamlConfig.worker?.advertisement_interval, 60) * 1000;
 
 // ---------------------------------------------------------------------------
 // Whitelist
 // ---------------------------------------------------------------------------
-export const WHITELIST_ENABLED = getBoolean('WHITELIST_ENABLED', yamlConfig.whitelist?.enabled, true);
-export const WHITELIST_EVENT_ID = get('WHITELIST_EVENT_ID', yamlConfig.whitelist?.event_id, '');
-export const WHITELIST_FREE_SERVICE = getBoolean('WHITELIST_FREE_SERVICE', yamlConfig.whitelist?.free_service, false);
+export const WHITELIST_ENABLED = getBoolean(yamlConfig.whitelist?.enabled, true);
+export const WHITELIST_EVENT_ID = getString(yamlConfig.whitelist?.event_id, '');
+export const WHITELIST_ADVERTISE_EVENT_ID = getBoolean(yamlConfig.whitelist?.advertise_event_id, false);
 
 if (WHITELIST_ENABLED && !WHITELIST_EVENT_ID) {
-  throw new Error('whitelist.event_id (or WHITELIST_EVENT_ID env var) is required when whitelist is enabled');
+  throw new Error('whitelist.event_id is required when whitelist is enabled');
+}
+
+// ---------------------------------------------------------------------------
+// Freelist — pubkeys that may run jobs free of charge
+// ---------------------------------------------------------------------------
+export const FREELIST_ENABLED = getBoolean(yamlConfig.freelist?.enabled, false);
+export const FREELIST_EVENT_ID = getString(yamlConfig.freelist?.event_id, '');
+export const FREELIST_ADVERTISE_EVENT_ID = getBoolean(yamlConfig.freelist?.advertise_event_id, false);
+// Free jobs carry no payment to cap their runtime, so bound them explicitly. Default 3h.
+export const FREELIST_TIMEOUT = getNumber(yamlConfig.freelist?.timeout, 10800);
+
+if (FREELIST_ENABLED && !FREELIST_EVENT_ID) {
+  throw new Error('freelist.event_id is required when freelist is enabled');
 }
 
 // ---------------------------------------------------------------------------
 // Pricing
 // ---------------------------------------------------------------------------
-export const METRIC = WHITELIST_FREE_SERVICE ? undefined : get('METRIC', yamlConfig.pricing?.metric, 'second');
+export const METRIC = getString(yamlConfig.pricing?.metric, 'second');
 
 // ---------------------------------------------------------------------------
 // Mints
@@ -124,42 +124,22 @@ export interface MintConfig {
 }
 
 function resolveMints(): MintConfig[] {
-  if (WHITELIST_FREE_SERVICE) return [];
-
-  // YAML mints: array takes priority
-  if (yamlConfig.mints?.length) {
-    return yamlConfig.mints.map(m => {
-      if (m.price === undefined) {
-        throw new Error(`Mint ${m.url} is missing required field: price`);
-      }
-      return {
-        url: m.url,
-        price: m.price,
-        payout_enabled: m.payout_enabled ?? true,
-        payout_threshold: m.payout_threshold ?? 10000,
-        supports_lightning: m.supports_lightning ?? true,
-      };
-    });
+  if (!yamlConfig.mints?.length) {
+    throw new Error(`Missing required config: add a mints: list to ${CONFIG_FILE}`);
   }
 
-  // Fall back to legacy single-mint env vars
-  const mintUrl = Deno.env.get('CASHU_MINT_URL');
-  const price = parseFloat(Deno.env.get('PRICE') ?? '');
-  if (!mintUrl) {
-    throw new Error(
-      'Missing required config: add mints: to config.yml or set CASHU_MINT_URL env var'
-    );
-  }
-  if (isNaN(price)) {
-    throw new Error('PRICE env var is required when using CASHU_MINT_URL');
-  }
-  return [{
-    url: mintUrl,
-    price,
-    payout_enabled: true,
-    payout_threshold: parseInt(Deno.env.get('AUTO_MELT_THRESHOLD') ?? '10000', 10),
-    supports_lightning: (Deno.env.get('MINT_SUPPORTS_LIGHTNING') ?? 'true').toLowerCase() === 'true',
-  }];
+  return yamlConfig.mints.map(m => {
+    if (m.price === undefined) {
+      throw new Error(`Mint ${m.url} is missing required field: price`);
+    }
+    return {
+      url: m.url,
+      price: m.price,
+      payout_enabled: m.payout_enabled ?? true,
+      payout_threshold: m.payout_threshold ?? 10000,
+      supports_lightning: m.supports_lightning ?? true,
+    };
+  });
 }
 
 export const MINTS: MintConfig[] = resolveMints();
@@ -167,18 +147,19 @@ export const MINTS: MintConfig[] = resolveMints();
 // ---------------------------------------------------------------------------
 // Payout
 // ---------------------------------------------------------------------------
-export const LIGHTNING_ADDRESS = WHITELIST_FREE_SERVICE ? '' : get('LIGHTNING_ADDRESS', yamlConfig.payout?.lightning_address, '');
-export const OPERATOR_CREQ = WHITELIST_FREE_SERVICE ? '' : get('OPERATOR_CREQ', yamlConfig.payout?.operator_creq, '');
-export const PAYOUT_FEE_WIGGLE_PERCENT = WHITELIST_FREE_SERVICE ? 0 : getFloat('PAYOUT_FEE_WIGGLE_PERCENT', yamlConfig.payout?.fee_wiggle_percent, 2.0);
+export const LIGHTNING_ADDRESS = getString(yamlConfig.payout?.lightning_address, '');
+export const OPERATOR_CREQ = getString(yamlConfig.payout?.operator_creq, '');
+export const PAYOUT_FEE_WIGGLE_PERCENT = getNumber(yamlConfig.payout?.fee_wiggle_percent, 2.0);
 
 // ---------------------------------------------------------------------------
 // Blossom
 // ---------------------------------------------------------------------------
 export const BLOSSOM_SERVERS = getStringList(
-  'BLOSSOM_SERVERS',
   yamlConfig.blossom?.servers,
-  ['https://cdn.sovbit.host/']
+  ['https://cdn.hzrd149.com', 'https://nostrcheck.me']
 );
+export const BLOSSOM_MAX_RETRIES = getNumber(yamlConfig.blossom?.max_retries, 3);
+export const BLOSSOM_RETRY_DELAY_MS = getNumber(yamlConfig.blossom?.retry_delay_ms, 1000);
 
 // ---------------------------------------------------------------------------
 // Software advertisement
@@ -186,8 +167,6 @@ export const BLOSSOM_SERVERS = getStringList(
 const defaultSoftware = 'python:3.11.0:/usr/bin/python3,node:20.10.0:/usr/bin/node,bash:5.1.16:/bin/bash';
 
 function resolveSoftware(): string[] {
-  const env = Deno.env.get('ADVERTISED_SOFTWARE');
-  if (env) return env.split(',').map(s => s.trim()).filter(Boolean);
   if (yamlConfig.software?.length) {
     return yamlConfig.software.map(s => `${s.name}:${s.version}:${s.path}`);
   }
@@ -199,9 +178,11 @@ export const ADVERTISED_SOFTWARE = resolveSoftware();
 // ---------------------------------------------------------------------------
 // Execution
 // ---------------------------------------------------------------------------
-export const DEFAULT_SHELL = get('DEFAULT_SHELL', yamlConfig.execution?.default_shell, 'bash');
-export const WORKSPACE_DIR = get('WORKSPACE_DIR', yamlConfig.execution?.workspace_dir, './workspace');
-export const CLEANUP_AFTER_JOB = getBoolean('CLEANUP_AFTER_JOB', yamlConfig.execution?.cleanup_after_job, true);
+export const DEFAULT_SHELL = getString(yamlConfig.execution?.default_shell, 'bash');
+export const WORKSPACE_DIR = getString(yamlConfig.execution?.workspace_dir, './workspace');
+export const CLEANUP_AFTER_JOB = getBoolean(yamlConfig.execution?.cleanup_after_job, true);
+// Adapter socket, e.g. "unix:///tmp/loom/adapter.sock" (empty → adapter default)
+export const EXECUTION_ADAPTER = getString(yamlConfig.execution?.adapter, '');
 
 // ---------------------------------------------------------------------------
 // Summary
@@ -212,4 +193,5 @@ console.log(`   Relays: ${NOSTR_RELAYS.length}`);
 console.log(`   Max Jobs: ${MAX_CONCURRENT_JOBS}`);
 console.log(`   Mints: ${MINTS.length} (${MINTS.filter(m => m.payout_enabled).length} with payout enabled)`);
 console.log(`   Whitelist: ${WHITELIST_ENABLED ? 'ENABLED' : 'DISABLED'}`);
+console.log(`   Freelist: ${FREELIST_ENABLED ? 'ENABLED' : 'DISABLED'}`);
 console.log(`   Software: ${ADVERTISED_SOFTWARE.length} packages`);

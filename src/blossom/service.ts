@@ -1,30 +1,26 @@
-import { BlossomClient, type Signer } from "blossom-client-sdk";
-import { BLOSSOM_SERVERS, BLOSSOM_MAX_RETRIES, BLOSSOM_RETRY_DELAY_MS } from "../config/constants.ts";
-import type { EventTemplate, Event } from "nostr-tools";
+import {
+  Actions,
+  createUploadAuth,
+  type Signer,
+  type EventTemplate,
+  type SignedEvent,
+} from "blossom-client-sdk";
+import { BLOSSOM_SERVERS, BLOSSOM_MAX_RETRIES, BLOSSOM_RETRY_DELAY_MS } from "../config/env.ts";
 
 export class BlossomService {
   private servers: string[];
-  private clients: Map<string, BlossomClient> = new Map();
   private signer: Signer;
 
   constructor(applesauceSigner: any) {
     this.servers = BLOSSOM_SERVERS;
-    
+
     // Wrap SimpleSigner to match Blossom's Signer interface
-    this.signer = async (draft: EventTemplate): Promise<Event> => {
-      return await applesauceSigner.signEvent(draft) as Event;
+    this.signer = async (draft: EventTemplate): Promise<SignedEvent> => {
+      return await applesauceSigner.signEvent(draft) as SignedEvent;
     };
-    
+
     console.log(`✅ Blossom service initialized`);
     console.log(`   Servers: ${this.servers.length}`);
-  }
-
-  private getClient(server: string): BlossomClient {
-    if (!this.clients.has(server)) {
-      const client = new BlossomClient(server, this.signer);
-      this.clients.set(server, client);
-    }
-    return this.clients.get(server)!;
   }
 
   /**
@@ -66,28 +62,27 @@ export class BlossomService {
   async uploadFile(content: string | Uint8Array, filename: string): Promise<string> {
     console.log(`📤 Uploading to Blossom: ${filename}`);
     
-    // Convert content to File (Blossom SDK requires File, not Blob)
-    const blob = typeof content === 'string'
-      ? new Blob([content], { type: 'text/plain' })
-      : new Blob([content], { type: 'application/octet-stream' });
-    
-    // Create a File from the Blob
-    const file = new File([blob], filename, { type: blob.type });
-    
+    // Convert content to File (Blossom SDK requires a Blob/File)
+    const type = typeof content === 'string' ? 'text/plain' : 'application/octet-stream';
+    const blob = new Blob([content as BlobPart], { type });
+    const file = new File([blob], filename, { type });
+
     // Try each server until one succeeds
     const errors: string[] = [];
     for (const server of this.servers) {
       try {
         console.log(`   Trying ${server}...`);
-        
-        const client = this.getClient(server);
-        
-        // Upload using SDK
-        const result = await client.uploadBlob(file);
-        
+
+        // blossom-client-sdk v5: functional API. Sign an upload auth event
+        // (BUD-06) per server via onAuth using our wrapped signer.
+        const result = await Actions.uploadBlob(server, file, {
+          onAuth: (_server, sha256) =>
+            createUploadAuth(this.signer, sha256, { type: 'upload' }),
+        });
+
         console.log(`   ✅ Successfully uploaded to ${server}`);
         console.log(`   📍 URL: ${result.url}`);
-        
+
         return result.url;
       } catch (error) {
         const errorMsg = error instanceof Error ? error.message : 'Unknown error';

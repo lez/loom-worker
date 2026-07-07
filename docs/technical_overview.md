@@ -83,8 +83,8 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
    - `S` tags for each software (name, version, path)
    - `price` tags for each supported mint
    - `metric` tag (billing unit)
-   - `whitelist_event` a reference to the whitelisted user list
-   - `whitelist_free_service` to signal that whitelisted users can use the worker free of charge
+   - `is_whitelisted` to signal whether access is gated by a whitelist
+   - `whitelist_event` / `freelist_event` references to the NIP-51 lists (only when the operator opts in via `advertise_event_id`)
    - Queue depth and capacity
 4. Re-publishes advertisement periodically (every 5 minutes)
 
@@ -95,9 +95,9 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
    - Extract `cmd`, `args`, `env` tags
    - Extract `payment` token (optional)
    - Extract stdin from content field
-3. Validate whitelist (if enabled)
-4. Redeem Cashu payment token (unless service is free)
-5. Calculate max execution time from payment amount, or use `MAX_DURATION` in free-service mode
+3. Validate whitelist (if enabled) — freelist members are always allowed
+4. Redeem Cashu payment token (skipped for freelist members)
+5. Calculate max execution time from payment amount, or use `MAX_DURATION` for freelist members
 6. Add job to queue
 7. Publish "queued" status (Kind 30100)
 8. Execute command with timeout:
@@ -124,19 +124,21 @@ Loom Worker is a Deno-based daemon that operates as an autonomous compute node i
 7. Create change token if change > 0
 8. Include change token in result event
 
-When `WHITELIST_FREE_SERVICE` is true, payment configuration is ignored. The worker does not require a payment token, does not redeem Cashu tokens, skips payout checks, and omits `price` and `metric` advertisement tags.
+For a request from a pubkey on the **freelist**, payment is skipped entirely: the worker does not require a payment token, does not redeem Cashu tokens, and issues no change. The job runs up to `MAX_DURATION`. Payment configuration is still required for the worker as a whole, since non-freelist users pay normally.
 
 ## Configuration
 
-Environment variables control worker behavior:
+All worker behavior is set in the YAML config file (`./data/config.yml`, or `LOOM_CONFIG` to point elsewhere). There are no environment-variable overrides. Key sections:
 
-- **Identity** - `NOSTR_PRIVATE_KEY` for worker identity
-- **Pricing** - `PRICE` (sats/second), `MIN_DURATION`, `MAX_DURATION`
-- **Capacity** - `MAX_CONCURRENT_JOBS`
-- **Software** - `ADVERTISED_SOFTWARE` (comma-separated list)
-- **Payment** - `CASHU_MINT_URL` for payment handling
-- **Network** - `NOSTR_RELAYS` for relay connections
-- **Access Control** - `WHITELIST_ENABLED`, `WHITELIST_EVENT_ID`, `WHITELIST_FREE_SERVICE`
+- **Identity** - `nostr.private_key` for worker identity
+- **Pricing** - `mints[].price` (sats/second), `worker.min_duration`, `worker.max_duration`
+- **Capacity** - `worker.max_concurrent_jobs`
+- **Software** - `software:` list
+- **Payment** - `mints:` list of Cashu mints
+- **Network** - `nostr.relays` for relay connections
+- **Access Control** - `whitelist.enabled`, `whitelist.event_id`, `whitelist.advertise_event_id`
+- **Free Tier** - `freelist.enabled`, `freelist.event_id`, `freelist.advertise_event_id`, `freelist.timeout`
+- **Execution** - `execution.adapter` for a custom adapter socket
 
 ## Event Kinds Used
 

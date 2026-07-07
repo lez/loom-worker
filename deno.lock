@@ -23,7 +23,7 @@
     "npm:applesauce-loaders@^4.1.0": "4.2.0",
     "npm:applesauce-relay@^5.2.0": "5.2.0",
     "npm:applesauce-signers@^5.2.0": "5.2.0",
-    "npm:blossom-client-sdk@4.1.0": "4.1.0",
+    "npm:blossom-client-sdk@5.0.0": "5.0.0_@cashu+cashu-ts@3.1.1",
     "npm:coco-cashu-core@rc": "1.1.2-rc.35_typescript@5.9.3",
     "npm:coco-cashu-sqlite3@rc": "1.1.2-rc.35_coco-cashu-core@1.1.2-rc.35__typescript@5.9.3_sqlite3@5.1.7_typescript@5.9.3",
     "npm:nostr-tools@^2.7.0": "2.19.3",
@@ -333,11 +333,14 @@
         "readable-stream"
       ]
     },
-    "blossom-client-sdk@4.1.0": {
-      "integrity": "sha512-IEjX3/e6EYnEonlog8qbd1/7qYIatOKEAQMWGkPCPjTO/b9fsrSnoELwOam52a5U3M83XLvYFhf6qE9MmlmJuQ==",
+    "blossom-client-sdk@5.0.0_@cashu+cashu-ts@3.1.1": {
+      "integrity": "sha512-xz7w6eBQv6uiNK9ogh5AymnzCAohiU029XySpKxJyG7RsDHkoru+xoZhY55tiIOyWFX/5s8pip4hVh5hO1PN/Q==",
       "dependencies": [
-        "@cashu/cashu-ts@2.8.1",
+        "@cashu/cashu-ts@3.1.1",
         "@noble/hashes@1.8.0"
+      ],
+      "optionalPeers": [
+        "@cashu/cashu-ts@3.1.1"
       ]
     },
     "buffer@5.7.1": {
@@ -1015,7 +1018,7 @@
       "npm:applesauce-loaders@^4.1.0",
       "npm:applesauce-relay@^5.2.0",
       "npm:applesauce-signers@^5.2.0",
-      "npm:blossom-client-sdk@4.1.0",
+      "npm:blossom-client-sdk@5.0.0",
       "npm:coco-cashu-core@rc",
       "npm:coco-cashu-sqlite3@rc",
       "npm:nostr-tools@^2.7.0",

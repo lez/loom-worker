@@ -1,5 +1,6 @@
 import { ExecutionResult } from "./interface.ts";
 import { AdapterExecutionBackend } from "./adapter-backend.ts";
+import { EXECUTION_ADAPTER } from "../config/env.ts";
 
 const DEFAULT_SOCKET_PATH = "/tmp/loom/adapter.sock";
 
@@ -7,9 +8,8 @@ export class ExecutionService {
   private backend: AdapterExecutionBackend;
 
   constructor() {
-    const adapterConfig = Deno.env.get("EXECUTION_ADAPTER");
-    const socketPath = adapterConfig?.startsWith("unix://")
-      ? adapterConfig.replace("unix://", "")
+    const socketPath = EXECUTION_ADAPTER.startsWith("unix://")
+      ? EXECUTION_ADAPTER.replace("unix://", "")
       : DEFAULT_SOCKET_PATH;
 
     this.backend = new AdapterExecutionBackend(socketPath);
