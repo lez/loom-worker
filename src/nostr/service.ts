@@ -2,7 +2,6 @@ import { EventStore, mapEventsToStore, mapEventsToTimeline, withImmediateValueOr
 import { setEncryptedContentEncryptionMethod } from "applesauce-core/helpers";
 import { RelayPool, onlyEvents } from "applesauce-relay";
 import { SimpleSigner } from "applesauce-signers";
-import { EventFactory } from "applesauce-factory";
 import { ActionRunner } from "applesauce-actions";
 import { SendWrappedMessage } from "applesauce-actions/actions";
 import { getPublicKey, nip19 } from "nostr-tools";
@@ -65,7 +64,6 @@ export class NostrService {
   public eventStore: EventStore;
   public relayPool: RelayPool;
   public signer: InstanceType<typeof SimpleSigner>;
-  private factory: EventFactory;
   private actions: ActionRunner;
   private pubkey: string;
   private privateKey: Uint8Array;
@@ -84,13 +82,13 @@ export class NostrService {
     this.privateKey = decoded.data as Uint8Array;
     this.pubkey = getPublicKey(this.privateKey);
 
-    // Initialize signer, factory, and action runner
+    // Initialize signer and action runner. In applesauce v6 the ActionRunner
+    // takes the signer directly (EventFactory was removed); the third arg is the
+    // publish callback, which routes to the given relays (default: outbox).
     this.signer = new SimpleSigner(this.privateKey);
-    this.factory = new EventFactory({ signer: this.signer });
     this.actions = new ActionRunner(
       this.eventStore,
-      // @ts-ignore - applesauce-factory@4.x lacks poll/torrent vs core@5 interface; safe for SendWrappedMessage
-      this.factory,
+      this.signer,
       (event: NostrEvent, relays?: string[]) => {
         this.relayPool.publish(relays || WRITE_RELAYS, event as any);
       }
@@ -98,6 +96,20 @@ export class NostrService {
     console.log(`✅ Nostr service initialized`);
     console.log(`   Pubkey: ${this.pubkey}`);
     console.log(`   npub: ${nip19.npubEncode(this.pubkey)}`);
+  }
+
+  /**
+   * Build and sign a raw event. applesauce v6 removed EventFactory, so events we
+   * assemble by hand (advertisement, relay list, status, result, …) are signed
+   * directly from their template.
+   */
+  private signRawEvent(input: { kind: number; content?: string; tags?: string[][]; created_at?: number }) {
+    return this.signer.signEvent({
+      kind: input.kind,
+      content: input.content ?? '',
+      tags: input.tags ?? [],
+      created_at: input.created_at ?? Math.floor(Date.now() / 1000),
+    });
   }
 
   /**
@@ -329,13 +341,7 @@ export class NostrService {
       tags.push(['g', geohash]);
     }
 
-    const draft = await this.factory.build({
-      kind: KIND_WORKER_ADVERTISEMENT,
-      content,
-      tags
-    });
-
-    const signed = await this.factory.sign(draft);
+    const signed = await this.signRawEvent({ kind: KIND_WORKER_ADVERTISEMENT, content, tags });
     await this.relayPool.publish(WRITE_RELAYS, signed);
     this.eventStore.add(signed);
 
@@ -351,8 +357,7 @@ export class NostrService {
     const tags = RELAY_LIST.map(r =>
       r.read && r.write ? ['r', r.url] : ['r', r.url, r.read ? 'read' : 'write']
     );
-    const draft = await this.factory.build({ kind: KIND_RELAY_LIST, content: '', tags });
-    const signed = await this.factory.sign(draft);
+    const signed = await this.signRawEvent({ kind: KIND_RELAY_LIST, tags });
     await this.relayPool.publish(NOSTR_RELAYS, signed);
     this.eventStore.add(signed);
     return signed.id;
@@ -364,8 +369,7 @@ export class NostrService {
    */
   async publishBlossomServerList(servers: string[]): Promise<string> {
     const tags = servers.map(url => ['server', url]);
-    const draft = await this.factory.build({ kind: KIND_BLOSSOM_SERVERS, content: '', tags });
-    const signed = await this.factory.sign(draft);
+    const signed = await this.signRawEvent({ kind: KIND_BLOSSOM_SERVERS, tags });
     await this.relayPool.publish(NOSTR_RELAYS, signed);
     this.eventStore.add(signed);
     return signed.id;
@@ -394,7 +398,7 @@ export class NostrService {
     }
     
     // Create event with potentially incremented timestamp
-    const draft = await this.factory.build({
+    const signed = await this.signRawEvent({
       kind: KIND_JOB_STATUS,
       content,
       tags: [
@@ -405,8 +409,6 @@ export class NostrService {
       ],
       created_at: now
     });
-
-    const signed = await this.factory.sign(draft);
 
     // This should never happen, but TypeScript needs the check
     if (!signed) {
@@ -441,7 +443,7 @@ export class NostrService {
     changeToken?: string,
     errorMessage?: string
   ): Promise<string> {
-    const draft = await this.factory.build({
+    const signed = await this.signRawEvent({
       kind: KIND_JOB_RESULT,
       content: '', // Empty for Phase 1 (unencrypted)
       tags: [
@@ -457,8 +459,6 @@ export class NostrService {
       ]
     });
 
-    const signed = await this.factory.sign(draft);
-    
     // Publish to relays with detailed logging
     const responses = await this.relayPool.publish(WRITE_RELAYS, signed);
     
@@ -504,11 +504,9 @@ export class NostrService {
     const targetRelays = relays?.length ? relays : WRITE_RELAYS;
 
     // Ephemeral signer — random identity per message (NIP-59 privacy)
-    const ephemeralFactory = new EventFactory({ signer: new SimpleSigner() });
     const ephemeralActions = new ActionRunner(
       this.eventStore,
-      // @ts-ignore - applesauce-factory@4.x vs core@5 interface mismatch
-      ephemeralFactory,
+      new SimpleSigner(),
       (event: NostrEvent, eventRelays?: string[]) => {
         this.relayPool.publish(eventRelays || targetRelays, event as any);
       }
