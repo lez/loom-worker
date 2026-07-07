@@ -1,12 +1,14 @@
 import { EventStore, mapEventsToStore, mapEventsToTimeline, withImmediateValueOrDefault } from "applesauce-core";
 import { setEncryptedContentEncryptionMethod, getInboxes } from "applesauce-core/helpers";
 import { RelayPool, onlyEvents } from "applesauce-relay";
+import { completeWhen } from "applesauce-relay/operators/complete-when";
+import type { PublishResponse } from "applesauce-relay";
 import { createAddressLoader, type AddressPointerLoader } from "applesauce-loaders/loaders";
 import { SimpleSigner } from "applesauce-signers";
 import { ActionRunner } from "applesauce-actions";
 import { SendWrappedMessage } from "applesauce-actions/actions";
 import { getPublicKey, nip19 } from "nostr-tools";
-import { Observable, firstValueFrom, take, timeout } from "rxjs";
+import { Observable, firstValueFrom, lastValueFrom, take, timeout, scan, tap } from "rxjs";
 import { distinct } from "rxjs/operators";
 import {
   NOSTR_PRIVATE_KEY,
@@ -95,7 +97,7 @@ export class NostrService {
       this.eventStore,
       this.signer,
       (event: NostrEvent, relays?: string[]) => {
-        this.relayPool.publish(relays || WRITE_RELAYS, event as any);
+        this.publishFast(relays || WRITE_RELAYS, event);
       }
     );
 
@@ -358,7 +360,7 @@ export class NostrService {
     }
 
     const signed = await this.signRawEvent({ kind: KIND_WORKER_ADVERTISEMENT, content, tags });
-    await this.relayPool.publish(WRITE_RELAYS, signed);
+    await this.publishFast(WRITE_RELAYS, signed);
     this.eventStore.add(signed);
 
     return signed.id;
@@ -367,6 +369,31 @@ export class NostrService {
   /** Union of relays, de-duplicated (order preserved). */
   private union(...lists: string[][]): string[] {
     return [...new Set(lists.flat())];
+  }
+
+  /**
+   * Publish an event and finish as soon as `minAcks` relays have accepted it
+   * (default 2), rather than blocking on every relay — slow relays no longer
+   * hold up the worker. Uses applesauce's `completeWhen` operator over the
+   * streaming `pool.event(...)` responses: the publish completes when the
+   * running ok-count reaches `minAcks`, or when all relays have responded.
+   */
+  private async publishFast(relays: string[], event: NostrEvent, minAcks = 2): Promise<number> {
+    const need = Math.min(minAcks, relays.length) || 1;
+    let acks = 0;
+    try {
+      await lastValueFrom(
+        this.relayPool.event(relays, event as any).pipe(
+          tap((r: PublishResponse) => { if (r.ok) acks++; }),
+          completeWhen(
+            scan((count: number, r: PublishResponse) => (r.ok ? count + 1 : count), 0),
+            (count) => count >= need,
+          ),
+        ),
+        { defaultValue: undefined },
+      );
+    } catch { /* relay/publish error — return whatever acks we observed */ }
+    return acks;
   }
 
   /**
@@ -385,7 +412,7 @@ export class NostrService {
   async publishProfile(): Promise<string> {
     const content = JSON.stringify({ name: WORKER_NAME, about: WORKER_DESCRIPTION });
     const signed = await this.signRawEvent({ kind: 0, content });
-    await this.relayPool.publish(this.discoveryTargets(), signed);
+    await this.publishFast(this.discoveryTargets(), signed);
     this.eventStore.add(signed);
     return signed.id;
   }
@@ -400,7 +427,7 @@ export class NostrService {
       r.read && r.write ? ['r', r.url] : ['r', r.url, r.read ? 'read' : 'write']
     );
     const signed = await this.signRawEvent({ kind: KIND_RELAY_LIST, tags });
-    await this.relayPool.publish(this.discoveryTargets(), signed);
+    await this.publishFast(this.discoveryTargets(), signed);
     this.eventStore.add(signed);
     return signed.id;
   }
@@ -412,7 +439,7 @@ export class NostrService {
   async publishBlossomServerList(servers: string[]): Promise<string> {
     const tags = servers.map(url => ['server', url]);
     const signed = await this.signRawEvent({ kind: KIND_BLOSSOM_SERVERS, tags });
-    await this.relayPool.publish(this.discoveryTargets(), signed);
+    await this.publishFast(this.discoveryTargets(), signed);
     this.eventStore.add(signed);
     return signed.id;
   }
@@ -504,7 +531,7 @@ export class NostrService {
     this.lastJobStatusIds.set(jobId, { id: signed.id, timestamp: now });
     
     // Publish to relays asynchronously (don't block)
-    this.relayPool.publish(WRITE_RELAYS, signed).catch(error => {
+    this.publishFast(WRITE_RELAYS, signed).catch(error => {
       console.error(`Failed to publish job status to relays:`, error);
     });
     this.eventStore.add(signed);
@@ -547,24 +574,15 @@ export class NostrService {
     // AND the worker's own outbox, so the client receives their result.
     const deliveryRelays = await this.resolveDeliveryRelays(jobRequestPubkey);
 
-    // Publish to relays with detailed logging
-    const responses = await this.relayPool.publish(deliveryRelays, signed);
+    // Finish as soon as 2 relays confirm (publishFast keeps going in the
+    // background). Returns the number of acks observed before completing.
+    const acks = await this.publishFast(deliveryRelays, signed);
 
-    let successCount = 0;
-    responses.forEach((response) => {
-      if (response.ok) {
-        successCount++;
-        console.log(`✅ Job result published successfully to ${response.from}`);
-      } else {
-        console.error(`❌ Failed to publish job result to ${response.from}: ${response.message}`);
-      }
-    });
-
-    if (successCount === 0) {
+    if (acks === 0) {
       throw new Error('Failed to publish job result to any relay');
     }
 
-    console.log(`📤 Job result published to ${successCount}/${responses.length} relays`);
+    console.log(`📤 Job result published to ${acks} relay(s) (${deliveryRelays.length} targeted)`);
     this.eventStore.add(signed);
 
     return signed.id;
@@ -598,7 +616,7 @@ export class NostrService {
       this.eventStore,
       new SimpleSigner(),
       (event: NostrEvent, eventRelays?: string[]) => {
-        this.relayPool.publish(eventRelays || targetRelays, event as any);
+        this.publishFast(eventRelays || targetRelays, event);
       }
     );
 
