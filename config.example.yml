@@ -70,31 +70,34 @@ freelist:
   advertise_event_id: false      # opt-in: publish the list naddr in the advertisement so users can check membership
   timeout: 10800                 # max runtime (seconds) for free jobs; free jobs carry no payment to cap them. Default 3h.
 
-software:
-  - name: docker
-    version: 28.2.2
-    path: /usr/bin/docker
-  - name: act
-    version: 0.2.83
-    path: /usr/local/bin/act
-  - name: nix
-    version: 2.32.4
-    path: /nix/var/nix/profiles/default/bin/nix
-  - name: ngit
-    version: 2.1.0
-    path: /home/ubuntu/.local/bin/ngit
-  - name: python
-    version: 3.11.0
-    path: /usr/bin/python3
-  - name: node
-    version: 20.10.0
-    path: /usr/bin/node
-  - name: bash
-    version: 5.1.16
-    path: /bin/bash
-  - name: nak
-    version: 0.18.1
-    path: /usr/local/go/bin/nak
+# Software advertisement is auto-detected at startup: the worker runs one probe
+# script in a VM (via the normal execute path — no special adapter support) and
+# advertises whatever it finds, with real versions and paths. No manual list.
+#
+# tool_detection is OPTIONAL. Omit it entirely to use a sensible default set
+# (python3, node, npm, bash, go, docker, git, jq, curl, ffmpeg, deno, bun, ngit,
+# nak, act, socat, rustc, cargo). Tools not installed are silently skipped.
+#
+# If you DO set tool_detection, the list REPLACES the defaults — include every
+# tool you want detected. Each entry needs only a name; override when a tool
+# doesn't print a plain X.Y.Z with `<name> --version`:
+#   version_cmd: custom command to print the version (default "<name> --version")
+#   preset:      version shape — semver (default) | semver-v | double | git-describe | raw
+#   regex:       custom extraction; first capture group is the version (overrides preset)
+#
+# tool_detection:
+#   - name: python3                          # "Python 3.12.3" → 3.12.3 (default semver)
+#   - name: node
+#   - name: docker
+#   - name: go
+#     version_cmd: go version                # go has no --version flag; "go version go1.22.2 ..." → 1.22.2
+#   - name: jq
+#     regex: '(\d+\.\d+(?:\.\d+)?)'           # custom regex: "jq-1.7.1" or "jq-1.6" → captures either
+#   - name: nak
+#     preset: semver-v                        # keep the v prefix: "nak version v0.19.7" → v0.19.7
+#   - name: nix                              # "nix (Nix) 2.32.4" → semver picks 2.32.4
+#   - name: ngit
+#   - name: act                              # "act version 0.2.83" → 0.2.83
 
 execution:
   default_shell: bash

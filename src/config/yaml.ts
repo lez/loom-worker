@@ -56,10 +56,17 @@ export interface YamlConfig {
     advertise_event_id?: boolean; // opt-in: publish the list naddr so users can check membership
     timeout?: number;             // max runtime (seconds) for free jobs; default 10800 (3h)
   };
-  software?: Array<{
+  /**
+   * Tool detection config. When present, overrides the default tool list.
+   * On startup the worker runs one probe script in a VM via the ordinary
+   * execute path, then applies preset/regex to extract each version.
+   * Default preset: "semver", default version_cmd: "<name> --version".
+   */
+  tool_detection?: Array<{
     name: string;
-    version: string;
-    path: string;
+    version_cmd?: string;
+    preset?: "semver" | "semver-v" | "double" | "git-describe" | "raw";
+    regex?: string;
   }>;
   execution?: {
     default_shell?: string;

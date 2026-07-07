@@ -162,18 +162,15 @@ export const BLOSSOM_MAX_RETRIES = getNumber(yamlConfig.blossom?.max_retries, 3)
 export const BLOSSOM_RETRY_DELAY_MS = getNumber(yamlConfig.blossom?.retry_delay_ms, 1000);
 
 // ---------------------------------------------------------------------------
-// Software advertisement
+// Tool detection (auto-detect installed tools from VMs)
+// Replaces the old static ADVERTISED_SOFTWARE env var.
+// Defaults to a standard tool list; operator can override via config.yml.
 // ---------------------------------------------------------------------------
-const defaultSoftware = 'python:3.11.0:/usr/bin/python3,node:20.10.0:/usr/bin/node,bash:5.1.16:/bin/bash';
+import type { ToolDetectionConfig } from './tool-detection.ts';
+import { DEFAULT_TOOLS } from './tool-detection.ts';
 
-function resolveSoftware(): string[] {
-  if (yamlConfig.software?.length) {
-    return yamlConfig.software.map(s => `${s.name}:${s.version}:${s.path}`);
-  }
-  return defaultSoftware.split(',');
-}
-
-export const ADVERTISED_SOFTWARE = resolveSoftware();
+export const TOOL_DETECTION_CONFIG: ToolDetectionConfig[] =
+  yamlConfig.tool_detection?.length ? yamlConfig.tool_detection : DEFAULT_TOOLS;
 
 // ---------------------------------------------------------------------------
 // Execution
@@ -194,4 +191,4 @@ console.log(`   Max Jobs: ${MAX_CONCURRENT_JOBS}`);
 console.log(`   Mints: ${MINTS.length} (${MINTS.filter(m => m.payout_enabled).length} with payout enabled)`);
 console.log(`   Whitelist: ${WHITELIST_ENABLED ? 'ENABLED' : 'DISABLED'}`);
 console.log(`   Freelist: ${FREELIST_ENABLED ? 'ENABLED' : 'DISABLED'}`);
-console.log(`   Software: ${ADVERTISED_SOFTWARE.length} packages`);
+console.log(`   Software: auto-detect ${TOOL_DETECTION_CONFIG.length} tools from VM`);
