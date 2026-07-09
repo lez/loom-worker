@@ -26,7 +26,7 @@ Loom Worker enables you to offer compute resources and earn sats by executing co
 - A Nostr keypair (nsec or hex format)
 - One or more Cashu mint URLs
 - An execution adapter (see [Execution Adapters](#execution-adapters))
-
+ 
 ### Installation
 
 ```bash
