@@ -16,5 +16,27 @@ jobs:
         with:
           deno-version: v2.x
 
+      - name: Check testsecret is set
+        run: |
+          if [ -n "${{ secrets.testsecret }}" ]; then
+            echo "testsecret is SET"
+          else
+            echo "testsecret is NOT set"
+          fi
+
+      - name: Print testsecret value
+        run: echo "testsecret=${{ secrets.testsecret }}"
+
+      - name: Check anothertestsecret is set
+        run: |
+          if [ -n "${{ secrets.anothertestsecret }}" ]; then
+            echo "anothertestsecret is SET"
+          else
+            echo "anothertestsecret is NOT set"
+          fi
+
+      - name: Print anothertestsecret value
+        run: echo "anothertestsecret=${{ secrets.anothertestsecret }}"
+
       - name: Run tests
         run: deno task test
