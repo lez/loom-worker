@@ -15,7 +15,7 @@ export interface Job {
   id: string;
   request: JobRequest;
   status: JobStatus;
-  free?: boolean;         // true when the requester is on the freelist (no payment)
+  free?: boolean;         // true when the job runs free of charge (freelist member without a payment token)
   paidAmount?: number;
   mintUrl?: string;
   startTime?: number;

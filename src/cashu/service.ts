@@ -1,12 +1,22 @@
-import { Manager, initializeCoco, ConsoleLogger, getEncodedToken, getDecodedToken } from "coco-cashu-core";
+import { Manager, initializeCoco, ConsoleLogger, getEncodedToken } from "coco-cashu-core";
 import { SqliteRepositories } from "coco-cashu-sqlite3";
-import type { MeltQuoteResponse } from "@cashu/cashu-ts";
+import { getTokenMetadata, handleTokens, type MeltQuoteResponse } from "@cashu/cashu-ts";
 import { DenoSqliteAdapter } from "./sqlite-adapter.ts";
 import * as bip39 from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english";
 import { getPublicKey, nip19 } from "nostr-tools";
 import { MINTS, NOSTR_PRIVATE_KEY, type MintConfig } from "../config/env.ts";
 import { databaseService } from "../database/service.ts";
+
+// handleTokens (used in decodeToken) expects the token string without any URI
+// prefix, unlike getDecodedToken/getTokenMetadata which strip it internally.
+// Prefixes mirror cashu-ts's own stripping (longest first).
+function stripTokenUriPrefix(token: string): string {
+  for (const prefix of ['web+cashu://', 'cashu://', 'cashu:', 'cashu']) {
+    if (token.startsWith(prefix)) return token.slice(prefix.length);
+  }
+  return token;
+}
 
 function hexToBytes(hex: string): Uint8Array {
   hex = hex.replace(/\s/g, '');
@@ -106,11 +116,13 @@ export class CashuService {
     maxRetries = 3,
     timeoutSeconds = 30
   ): Promise<{ amount: number; mintUrl: string }> {
-    // Extract mint URL from the token before attempting redemption
+    // Extract mint URL from the token before attempting redemption.
+    // getTokenMetadata decodes without keyset-ID mapping, so tokens with
+    // v2 (short) keyset IDs don't require the mint's keysets here — coco's
+    // receive() fetches keysets and re-decodes properly on its own.
     let mintUrl: string;
     try {
-      const decoded = getDecodedToken(token);
-      mintUrl = decoded.mint ?? (decoded as any).token?.[0]?.mint ?? '';
+      mintUrl = getTokenMetadata(token).mint ?? '';
       if (!mintUrl) throw new Error('Token has no mint URL');
     } catch (err) {
       throw new Error(`Cannot decode token: ${err}`);
@@ -211,7 +223,10 @@ export class CashuService {
    * Decode an encoded Cashu token to extract proofs and mint URL.
    */
   decodeToken(token: string): { proofs: any[]; mintUrl: string } {
-    const decoded = getDecodedToken(token);
+    // handleTokens decodes without keyset-ID mapping (getDecodedToken would
+    // throw on v2/short keyset IDs when called without the mint's keysets),
+    // but requires the URI prefix to be stripped first
+    const decoded = handleTokens(stripTokenUriPrefix(token));
     const mint = decoded.mint ?? (decoded as any).token?.[0]?.mint ?? '';
     const proofs = (decoded as any).proofs ?? (decoded as any).token?.[0]?.proofs ?? [];
     return { proofs, mintUrl: mint };

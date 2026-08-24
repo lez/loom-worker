@@ -302,14 +302,19 @@ async function processJobRequest(request: JobRequest): Promise<void> {
   console.log(`   ENV vars: ${Object.keys(request.env).length}`);
   console.log(`   Secrets: ${Object.keys(request.secrets).length}`);
 
-  // Freelist members run jobs free of charge; everyone else pays.
-  const isFree = freelistService.isListed(request.pubkey);
+  // Freelist members run jobs free of charge; everyone else pays. However, a
+  // request carrying a payment token is always treated as a paid request
+  // (redeem the token, return change) — even for freelist members.
+  const isFreelisted = freelistService.isListed(request.pubkey);
+  const isFree = isFreelisted && !request.paymentToken;
   if (isFree) {
     console.log(`   🆓 Pubkey on freelist — running free of charge`);
+  } else if (isFreelisted) {
+    console.log(`   💰 Pubkey on freelist, but payment token provided — treating as paid request`);
   }
 
   // Check whitelist (paid access). Freelist members are always allowed.
-  if (whitelistService.isEnabled() && !isFree) {
+  if (whitelistService.isEnabled() && !isFreelisted) {
     const isWhitelisted = whitelistService.isWhitelisted(request.pubkey);
 
     if (!isWhitelisted) {

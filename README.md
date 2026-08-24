@@ -175,7 +175,7 @@ indexer relays too, for discovery.
 Two independent NIP-51 pubkey lists control access and pricing:
 
 - **whitelist** — who may use the worker at all. When enabled, only listed pubkeys can submit jobs, and they pay the advertised price.
-- **freelist** — npubs that run jobs free of charge. A freelist member is always allowed (even if not on the whitelist) and skips payment; jobs are capped at `max_duration`.
+- **freelist** — npubs that run jobs free of charge. A freelist member is always allowed (even if not on the whitelist) and may omit payment; jobs without a payment token are free. Any request carrying a payment token is treated as a paid request (token redeemed, change returned), even for freelist members.
 
 Payment config (`pricing`, `mints`, `payout`) is always required — paying users still pay regardless of the freelist. To run a purely free community worker, put everyone on the freelist and disable the whitelist.
 
